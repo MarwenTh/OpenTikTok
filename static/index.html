@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenTikTok — Viral Streamer & Podcast Clip Downloader</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="container header-inner">
+      <div>
+        <h1>OpenTikTok</h1>
+        <p class="subtitle">Download viral YouTube Shorts &amp; TikTok clips of streamers &amp; podcasts</p>
+      </div>
+      <label class="toggle-pill" title="Force 1080x1920 9:16 vertical crop if source is landscape">
+        <input type="checkbox" id="verticalToggle" />
+        <span>Force 9:16 Crop</span>
+      </label>
+    </div>
+  </header>
+
+  <main class="container main-layout">
+    <section class="panel" aria-label="Automated Pipeline">
+      <div class="section-head">
+        <div>
+          <h2>Auto Pipeline (schedule_config.json)</h2>
+          <p id="pipelineMeta" class="muted">Loading config...</p>
+        </div>
+        <button id="runPipelineBtn" type="button" class="btn-primary">Run Auto Pipeline Now</button>
+      </div>
+      <div id="postQueueList" class="jobs-list"></div>
+      <details open>
+        <summary class="muted" style="cursor:pointer;margin-bottom:0.5rem">Live Activity Log</summary>
+        <pre id="liveLog" class="live-log">Waiting for activity...</pre>
+      </details>
+    </section>
+
+    <section class="panel controls-panel" aria-label="Search Shorts or paste TikTok/Shorts URL">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="search" role="tab" aria-selected="true">Search YouTube Shorts</button>
+        <button class="tab" data-tab="url" role="tab" aria-selected="false">Paste Shorts / TikTok URL</button>
+      </div>
+
+      <form id="searchForm" class="control-form">
+        <div class="input-row">
+          <input id="searchQuery" type="text" placeholder="Streamer or podcast name (e.g. Kai Cenat, CaseOh, Joe Rogan)..." required />
+          <select id="searchCategory" aria-label="Category">
+            <option value="all">All Clippers</option>
+            <option value="streamers">Streamer Clips</option>
+            <option value="podcasts">Podcast Clips</option>
+          </select>
+          <select id="maxDuration" aria-label="Max duration">
+            <option value="60">&le; 60s Shorts</option>
+            <option value="90" selected>&le; 90s Shorts</option>
+            <option value="180">&le; 3m Shorts</option>
+          </select>
+          <button type="submit" class="btn-primary">Find Shorts</button>
+        </div>
+        <div class="chips" aria-label="Quick presets">
+          <button type="button" class="chip" data-preset="Kai Cenat">Kai Cenat</button>
+          <button type="button" class="chip" data-preset="IShowSpeed">IShowSpeed</button>
+          <button type="button" class="chip" data-preset="CaseOh">CaseOh</button>
+          <button type="button" class="chip" data-preset="Joe Rogan">Joe Rogan</button>
+          <button type="button" class="chip" data-preset="Theo Von">Theo Von</button>
+          <button type="button" class="chip" data-preset="Adin Ross">Adin Ross</button>
+        </div>
+      </form>
+
+      <form id="urlForm" class="control-form hidden">
+        <div class="input-row">
+          <input id="vodUrl" type="url" placeholder="Paste YouTube Shorts (youtube.com/shorts/...) or TikTok URL..." required />
+          <button type="button" id="downloadFullBtn" class="btn-primary">Download Clip</button>
+          <button type="submit" class="btn-secondary">Inspect / Moments</button>
+        </div>
+        <div class="custom-range">
+          <label>Custom clip (optional sec):
+            <input id="customStart" type="number" min="0" step="1" placeholder="Start (s)" />
+          </label>
+          <label>to
+            <input id="customEnd" type="number" min="1" step="1" placeholder="End (s)" />
+          </label>
+          <button type="button" id="downloadRangeBtn" class="btn-secondary">Download Range</button>
+        </div>
+      </form>
+
+      <p id="statusBanner" class="status-banner hidden" role="status"></p>
+    </section>
+
+    <section id="resultsSection" class="panel hidden" aria-label="Clip results">
+      <div class="section-head">
+        <h2 id="resultsTitle">Results</h2>
+        <span id="resultsMeta" class="muted"></span>
+      </div>
+      <div id="resultsGrid" class="card-grid"></div>
+    </section>
+
+    <section class="panel" aria-label="Downloads and queue">
+      <div class="section-head">
+        <h2>Downloads &amp; Queue</h2>
+        <button id="refreshDownloadsBtn" type="button" class="btn-ghost">Refresh</button>
+      </div>
+      <div id="jobsList" class="jobs-list"></div>
+      <div id="downloadsList" class="downloads-grid"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

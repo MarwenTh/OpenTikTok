@@ -1,0 +1,7 @@
+downloads/
+.env
+ai_config.json
+preferences.json
+__pycache__/
+*.pyc
+.env
