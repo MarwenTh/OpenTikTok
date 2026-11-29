@@ -5,4 +5,7 @@ ai_config.json
 preferences.json
 __pycache__/
 *.pyc
-.env
+*.tmp*
+web/node_modules/
+web/.next/
+web/out/
