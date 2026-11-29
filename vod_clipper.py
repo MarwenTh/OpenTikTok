@@ -308,14 +308,14 @@ def build_vod_clip_command(
             if Path(font_candidate).is_file():
                 font_opt = f"fontfile='{font_candidate.replace(':', r'\:')}':"
                 break
-        # Persistent 1-2 line bold white hook overlaid cleanly near the top of the full-screen 9:16 video.
-        wrapped = textwrap.wrap(escaped_hook, width=32)[:2]
-        start_y = 185 if len(wrapped) == 1 else 160
+        # Persistent 1-2 line TikTok-native bold white hook (thick black outline + shadow, no gray box).
+        wrapped = textwrap.wrap(escaped_hook, width=28)[:2]
+        start_y = 190 if len(wrapped) == 1 else 165
         for line_idx, hook_line in enumerate(wrapped):
             y_pos = start_y + line_idx * 68
             vf_parts.append(
-                f"drawtext={font_opt}expansion=none:text='{hook_line}':fontcolor=white:fontsize=46:"
-                f"borderw=4:bordercolor=black:box=1:boxcolor=black@0.55:boxborderw=12:"
+                f"drawtext={font_opt}expansion=none:text='{hook_line}':fontcolor=white:fontsize=50:"
+                f"borderw=6:bordercolor=black:shadowx=2:shadowy=4:shadowcolor=black@0.75:"
                 f"x=(w-text_w)/2:y={y_pos}"
             )
 
@@ -370,6 +370,26 @@ _PUNCHY_WORDS_RE = re.compile(
     r"\b(?:crazy|insane|police|crash(?:ed)?|million|billion|thousand|secret|wait|impossible|broke|won|lost|banned|caught|wild|actually)\b",
     re.IGNORECASE,
 )
+
+
+_FILLER_LEAD_RE = re.compile(
+    r"^(?:(?:oh+|ah+|uh+|um+|ye+a+h+|yo+|bro+|well|okay|ok|like|so|and|but|wait|aheh|hah+)[,!.\s…\-–—]+)+",
+    re.IGNORECASE,
+)
+
+
+def _clean_hook_candidate(text: str) -> str:
+    """Strip leading spoken filler/laughter and return a clean complete sentence (or empty if noisy)."""
+    cleaned = re.sub(r"\s+", " ", text).strip(" -–—\"'…")
+    cleaned = _FILLER_LEAD_RE.sub("", cleaned).strip(" ,;:-–—\"'…")
+    if not cleaned:
+        return ""
+    # Skip stuttered laughter or ultra-short fragments.
+    if re.search(r"\b(?:aheh|hah+|uh+|um+)\b", cleaned, re.IGNORECASE):
+        return ""
+    if len(cleaned.split()) < 4 or len(cleaned) > 64:
+        return ""
+    return cleaned[0].upper() + cleaned[1:]
 
 
 def _group_words_into_sentences(
@@ -487,17 +507,17 @@ def rank_viral_moments_from_transcript(
         if not signals:
             signals.append("STORY ARC")
 
-        # Use the punchiest opening (joining short 1-2 word exclamations with the next sentence).
-        best_hook = win_sents[0][0]
-        if len(best_hook) < 18 and len(win_sents) > 1:
-            best_hook = f"{best_hook} {win_sents[1][0]}".strip()
-        if hook_pts < 16 or len(best_hook) < 15:
-            for s_txt, _, _, _ in win_sents:
-                if ("!" in s_txt or "?" in s_txt or _PUNCHY_WORDS_RE.search(s_txt)) and 18 <= len(s_txt) <= 75:
-                    best_hook = s_txt
-                    break
-        if len(best_hook) > 68:
-            best_hook = best_hook[:68].rsplit(" ", 1)[0].strip(" ,;:-")
+        # Pick the cleanest complete hook sentence (never leading filler or mid-sentence truncation).
+        best_hook = ""
+        for s_txt, _, _, _ in win_sents:
+            cand_hook = _clean_hook_candidate(s_txt)
+            if not cand_hook:
+                continue
+            if "?" in cand_hook or "!" in cand_hook or _PUNCHY_WORDS_RE.search(cand_hook):
+                best_hook = cand_hook
+                break
+            if not best_hook:
+                best_hook = cand_hook
 
         s_i, e_i = int(round(win_start)), int(round(win_end))
         s_lbl = f"{s_i // 60:02d}:{s_i % 60:02d}"
@@ -546,28 +566,24 @@ def generate_clip_metadata_from_transcript(
 
         best_score = -1
         for sent in raw_sents:
-            wc = len(sent.split())
-            if wc < 3 or len(sent) > 105:
+            cleaned_sent = _clean_hook_candidate(sent)
+            if not cleaned_sent:
                 continue
+            wc = len(cleaned_sent.split())
             score = 0
-            if "?" in sent or "!" in sent:
+            if "?" in cleaned_sent or "!" in cleaned_sent:
                 score += 4
-            if re.search(r"[\$%]|\b\d+\b", sent):
+            if re.search(r"[\$%]|\b\d+\b", cleaned_sent):
                 score += 3
-            if _PUNCHY_WORDS_RE.search(sent):
+            if _PUNCHY_WORDS_RE.search(cleaned_sent):
                 score += 2
             if 5 <= wc <= 11:
                 score += 2
             if score > best_score:
                 best_score = score
-                best_quote = sent
-
-        if not best_quote:
-            best_quote = " ".join(transcript.split()[:10]).strip(" ,;:-")
+                best_quote = cleaned_sent
 
     clean_hook = manual_hook.strip()
-    if not clean_hook and best_quote:
-        clean_hook = best_quote if len(best_quote) <= 68 else best_quote[:68].rsplit(" ", 1)[0].strip(" ,;:-")
 
     if manual_hook.strip():
         description = manual_hook.strip()[:120]

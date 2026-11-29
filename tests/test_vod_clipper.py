@@ -110,7 +110,8 @@ class TestVodClipper(unittest.TestCase):
             vod_title="Drive Around Earth In Lamborghini, Keep It!",
             channel="MrBeast",
         )
-        self.assertIn("police", hook.lower())
+        self.assertEqual(hook, "")
+        self.assertIn("police", desc.lower())
         self.assertIn("MrBeast", desc)
         self.assertIn("#mrbeast", tags)
         self.assertIn("#lamborghini", tags)

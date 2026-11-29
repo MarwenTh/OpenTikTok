@@ -790,10 +790,11 @@ document.getElementById("toggleQueueViewBtn").addEventListener("click", (e) => {
 
 let currentVodAnalysis = null;
 
-async function triggerVodCut(moments) {
+async function triggerVodCut(moments, hookOverride = null) {
   if (!currentVodAnalysis || !moments.length) return;
   setActiveSection("overview");
   setStatus(`VOD Clipper started for ${moments.length} peak moment(s) — watch Activity Terminal.`);
+  const resolvedHook = hookOverride !== null ? hookOverride : document.getElementById("vodHookInput").value.trim();
   try {
     await apiJson("/api/vod/cut", {
       method: "POST",
@@ -805,7 +806,7 @@ async function triggerVodCut(moments) {
         burn_captions: document.getElementById("vodCaptionsToggle").checked,
         crop_9x16: document.getElementById("vodCropToggle").checked,
         schedule_after: document.getElementById("vodScheduleToggle").checked,
-        hook_text: document.getElementById("vodHookInput").value.trim(),
+        hook_text: resolvedHook,
       }),
     });
     if (!logTimer) logTimer = setInterval(refreshLogs, 1500);
@@ -857,8 +858,8 @@ document.getElementById("vodClipperForm").addEventListener("submit", async (e) =
         <div class="card-body">
           <span class="mono-kicker accent-lime">RANK #${idx + 1} // ${m.score}% VIRAL SCORE</span>
           <div class="heat-bar"><div class="heat-bar-fill" style="width:${Math.min(100, m.score)}%"></div></div>
-          <p class="card-title vod-hook-preview" style="margin:0.2rem 0 0;font-size:0.86rem"></p>
           <span class="mono-meta">${(m.source || "peak").toUpperCase()}${sigLabel}</span>
+          <input type="text" class="vod-card-hook" maxlength="70" placeholder="Optional on-screen top hook (leave blank for none)" />
           <div class="input-row" style="margin-top:0.25rem">
             <input type="number" class="vod-start" value="${Math.floor(m.start)}" min="0" step="1" aria-label="Start seconds" style="width:88px" />
             <span class="mono-meta">to</span>
@@ -869,19 +870,15 @@ document.getElementById("vodClipperForm").addEventListener("submit", async (e) =
           </div>
         </div>
       `;
-      const hookEl = card.querySelector(".vod-hook-preview");
-      if (m.hook) {
-        hookEl.textContent = `"${m.hook}"`;
-      } else {
-        hookEl.remove();
-      }
+      const hookInput = card.querySelector(".vod-card-hook");
+      hookInput.value = m.hook || "";
       card.querySelector(".cut-one-btn").addEventListener("click", () => {
         const s = Number(card.querySelector(".vod-start").value);
         const en = Number(card.querySelector(".vod-end").value);
         if (!Number.isFinite(s) || !Number.isFinite(en) || en <= s) {
           return setStatus("End seconds must be greater than start seconds.", true);
         }
-        triggerVodCut([{ start: s, end: en }]);
+        triggerVodCut([{ start: s, end: en }], hookInput.value.trim());
       });
       grid.appendChild(card);
     });
