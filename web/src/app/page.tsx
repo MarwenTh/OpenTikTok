@@ -176,7 +176,7 @@ export default function StudioPage() {
         onToggleVertical={setVerticalCrop}
       />
 
-      <div className="main-stage">
+      <div className="workspace">
         <header className="topbar">
           <div className="topbar-left">
             <button
@@ -190,11 +190,11 @@ export default function StudioPage() {
             </button>
             <div>
               <span className="mono-kicker">{kicker}</span>
-              <h2>{heading}</h2>
+              <h2 className="topbar-title">{heading}</h2>
             </div>
           </div>
           <div className="topbar-right">
-            <span className="clock-pill">{clock}</span>
+            <span className="telemetry-pill">{clock}</span>
             <button type="button" className="btn-outline btn-sm" onClick={() => { refreshAll(); refreshLogs(); }}>
               Sync
             </button>
@@ -208,7 +208,7 @@ export default function StudioPage() {
           </div>
         </header>
 
-        <main className="content-area">
+        <main className="stage">
           {statusMsg && (
             <p className={`status-banner${statusErr ? " error" : ""}`}>{statusMsg}</p>
           )}

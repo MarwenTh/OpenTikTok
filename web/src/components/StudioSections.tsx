@@ -27,19 +27,19 @@ export function OverviewSection({
       <div className="kpi-grid">
         <div className="kpi-card">
           <span className="mono-kicker">SCHEDULED QUEUE</span>
-          <strong>{status?.queue?.length ?? 0}</strong>
+          <strong className="kpi-value">{status?.queue?.length ?? 0}</strong>
         </div>
         <div className="kpi-card">
           <span className="mono-kicker">UPLOADED TO TIKTOK</span>
-          <strong className="accent-lime">{status?.uploaded?.length ?? 0}</strong>
+          <strong className="kpi-value accent-lime">{status?.uploaded?.length ?? 0}</strong>
         </div>
         <div className="kpi-card">
           <span className="mono-kicker">DEDUPED HISTORY</span>
-          <strong>{status?.history?.length ?? 0}</strong>
+          <strong className="kpi-value">{status?.history?.length ?? 0}</strong>
         </div>
         <div className="kpi-card">
           <span className="mono-kicker">LOCAL VAULT</span>
-          <strong>{clips.length}</strong>
+          <strong className="kpi-value">{clips.length}</strong>
         </div>
       </div>
 
@@ -81,7 +81,7 @@ export function OverviewSection({
             Clear View
           </button>
         </div>
-        <pre className="log-terminal">{logs.length ? logs.join("\n") : "Waiting for activity..."}</pre>
+        <pre className="live-log">{logs.length ? logs.join("\n") : "Waiting for activity..."}</pre>
       </div>
     </>
   );

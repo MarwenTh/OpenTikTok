@@ -41,17 +41,18 @@ export function Sidebar({
   return (
     <>
       <aside className={`sidebar${mobileOpen ? " open" : ""}`}>
-        <div className="sidebar-brand">
-          <div className="brand-kicker">
-            <span className="rec-dot" /> STUDIO // V2
+        <div className="brand-block">
+          <div className="brand-mark">
+            <span className="tally-dot" />
+            <span className="mono-kicker">STUDIO // V2</span>
           </div>
-          <h1>
+          <h1 className="brand-title">
             CLIPS<span>DIGGER</span>
           </h1>
           <p className="brand-sub">Automated Shorts &amp; TikTok Ops</p>
         </div>
 
-        <nav className="sidebar-nav" aria-label="Studio Sections">
+        <nav className="side-nav" aria-label="Studio Sections">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}

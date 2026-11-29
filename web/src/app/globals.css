@@ -18,12 +18,14 @@
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-display);
   line-height: 1.45;
+  overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -31,6 +33,8 @@ body {
   display: grid;
   grid-template-columns: 1fr;
   min-height: 100vh;
+  max-width: 100vw;
+  overflow-x: hidden;
 }
 
 /* Sidebar */
@@ -275,6 +279,7 @@ body {
 .stage {
   padding: 1.25rem;
   width: min(100%, 1240px);
+  min-width: 0;
   margin-inline: auto;
   display: grid;
   gap: 1rem;
@@ -326,6 +331,8 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 1.1rem;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .hud-panel::before,
@@ -604,10 +611,14 @@ textarea:focus {
   font-family: var(--font-mono);
   font-size: 0.78rem;
   line-height: 1.55;
-  max-height: 300px;
+  max-height: 360px;
   overflow-y: auto;
+  overflow-x: hidden;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }
 
 .muted {
