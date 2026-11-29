@@ -242,13 +242,17 @@ def compute_face_track_crop(video_path: Path) -> tuple[int, int, str] | None:
                 fx, _fy, fw, _fh = max(faces, key=lambda b: b[2] * b[3])
                 cx = fx + fw / 2.0
                 target_x = max(0, min(vw - crop_w, int(cx - crop_w / 2.0)))
-                # Smooth small jitter while allowing real speaker switches
-                last_x = target_x if abs(target_x - last_x) > crop_w * 0.25 else int(last_x * 0.65 + target_x * 0.35)
+                # Smooth camera pan with hysteresis so face tracking glides instead of jittering.
+                delta = abs(target_x - last_x)
+                if delta > crop_w * 0.35:
+                    last_x = target_x
+                elif delta > 24:
+                    last_x = int(last_x * 0.72 + target_x * 0.28)
                 detected_count += 1
 
             t_start = round(frame_idx / fps, 2)
             t_end = round((frame_idx + step) / fps, 2)
-            if segments and abs(segments[-1][2] - last_x) < 12:
+            if segments and abs(segments[-1][2] - last_x) < 28:
                 prev_s, _prev_e, prev_x = segments[-1]
                 segments[-1] = (prev_s, t_end, prev_x)
             else:
@@ -310,7 +314,7 @@ def build_vod_clip_command(
         for line_idx, hook_line in enumerate(wrapped):
             y_pos = start_y + line_idx * 68
             vf_parts.append(
-                f"drawtext={font_opt}text='{hook_line}':fontcolor=white:fontsize=46:"
+                f"drawtext={font_opt}expansion=none:text='{hook_line}':fontcolor=white:fontsize=46:"
                 f"borderw=4:bordercolor=black:box=1:boxcolor=black@0.55:boxborderw=12:"
                 f"x=(w-text_w)/2:y={y_pos}"
             )
@@ -366,6 +370,162 @@ _PUNCHY_WORDS_RE = re.compile(
     r"\b(?:crazy|insane|police|crash(?:ed)?|million|billion|thousand|secret|wait|impossible|broke|won|lost|banned|caught|wild|actually)\b",
     re.IGNORECASE,
 )
+
+
+def _group_words_into_sentences(
+    words: list[tuple[str, float, float]],
+) -> list[tuple[str, float, float, int]]:
+    """Group timed words into natural sentences using punctuation or >=1.1s pauses."""
+    sentences: list[tuple[str, float, float, int]] = []
+    buf: list[tuple[str, float, float]] = []
+
+    def _flush() -> None:
+        if not buf:
+            return
+        text = " ".join(w[0] for w in buf).strip()
+        if text:
+            sentences.append((text, buf[0][1], buf[-1][2], len(buf)))
+        buf.clear()
+
+    for w in words:
+        if buf and (w[1] - buf[-1][2]) >= 1.1:
+            _flush()
+        buf.append(w)
+        if re.search(r"[.!?][\"'\)]*$", w[0]) or len(buf) >= 18:
+            _flush()
+    _flush()
+    return sentences
+
+
+def rank_viral_moments_from_transcript(
+    json3_path: Path,
+    duration: float,
+    clip_seconds: int = 45,
+    top_k: int = 0,
+    heatmap: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Score candidate 30-60s windows using hook strength, pacing, payoff, and optional heatmap."""
+    total_dur = max(1.0, float(duration or 0))
+    all_words = extract_word_timings_from_json3(json3_path, 0.0, total_dur)
+    sentences = _group_words_into_sentences(all_words)
+    if len(sentences) < 3:
+        return []
+
+    target_dur = max(20, min(int(clip_seconds), 90))
+    candidates: list[dict[str, Any]] = []
+
+    def _heatmap_score(s: float, e: float) -> float:
+        if not heatmap:
+            return 0.0
+        vals = [
+            float(pt.get("value") or 0.0)
+            for pt in heatmap
+            if float(pt.get("end_time") or 0) >= s and float(pt.get("start_time") or 0) <= e
+        ]
+        return max(vals) if vals else 0.0
+
+    # Slide sentence-aligned windows across the VOD (step by 2 sentences for speed on long streams).
+    step = 1 if len(sentences) <= 250 else 2
+    for idx in range(0, len(sentences), step):
+        win_start = sentences[idx][1]
+        if win_start + 15 > total_dur:
+            break
+        # Extend to the sentence boundary closest to target_dur (never cutting mid-sentence).
+        end_idx = idx
+        while end_idx + 1 < len(sentences) and (sentences[end_idx + 1][2] - win_start) <= target_dur + 6:
+            end_idx += 1
+        win_end = min(total_dur, sentences[end_idx][2] + 0.35)
+        span = win_end - win_start
+        if span < max(15.0, target_dur * 0.5):
+            continue
+
+        win_sents = sentences[idx : end_idx + 1]
+        win_text = " ".join(s[0] for s in win_sents)
+        word_count = sum(s[3] for s in win_sents)
+        wps = word_count / max(1.0, span)
+
+        # Signal 1: Opening hook (first 2 sentences / ~5s)
+        open_text = " ".join(s[0] for s in win_sents[:2])
+        hook_pts = 0.0
+        if "?" in open_text or "!" in open_text:
+            hook_pts += 22.0
+        if re.search(r"[\$%]|\b\d+\b", open_text):
+            hook_pts += 14.0
+        if _PUNCHY_WORDS_RE.search(open_text):
+            hook_pts += 16.0
+        if re.search(r"\b[A-Z]{3,}\b", open_text):
+            hook_pts += 10.0
+
+        # Signal 2: Payoff / climax (last 2 sentences)
+        close_text = " ".join(s[0] for s in win_sents[-2:])
+        payoff_pts = 0.0
+        if "!" in close_text or "?" in close_text:
+            payoff_pts += 14.0
+        if _PUNCHY_WORDS_RE.search(close_text):
+            payoff_pts += 12.0
+
+        # Signal 3: Pacing & emotional density
+        exclam_density = (win_text.count("!") + win_text.count("?")) / max(1.0, len(win_sents))
+        pace_pts = min(24.0, wps * 6.5) + min(18.0, exclam_density * 22.0)
+
+        # Signal 4: YouTube heatmap replay peak (when present)
+        hm_val = _heatmap_score(win_start, win_end)
+        hm_pts = hm_val * 30.0
+
+        raw_score = hook_pts + payoff_pts + pace_pts + hm_pts
+        norm_score = max(15, min(99, int(round(raw_score))))
+
+        signals: list[str] = []
+        if hm_val >= 0.65:
+            signals.append("HEATMAP")
+        if hook_pts >= 22:
+            signals.append("STRONG HOOK")
+        if wps >= 2.8 or exclam_density >= 0.45:
+            signals.append("HIGH ENERGY")
+        if payoff_pts >= 14:
+            signals.append("PAYOFF")
+        if not signals:
+            signals.append("STORY ARC")
+
+        # Use the punchiest opening (joining short 1-2 word exclamations with the next sentence).
+        best_hook = win_sents[0][0]
+        if len(best_hook) < 18 and len(win_sents) > 1:
+            best_hook = f"{best_hook} {win_sents[1][0]}".strip()
+        if hook_pts < 16 or len(best_hook) < 15:
+            for s_txt, _, _, _ in win_sents:
+                if ("!" in s_txt or "?" in s_txt or _PUNCHY_WORDS_RE.search(s_txt)) and 18 <= len(s_txt) <= 75:
+                    best_hook = s_txt
+                    break
+        if len(best_hook) > 68:
+            best_hook = best_hook[:68].rsplit(" ", 1)[0].strip(" ,;:-")
+
+        s_i, e_i = int(round(win_start)), int(round(win_end))
+        s_lbl = f"{s_i // 60:02d}:{s_i % 60:02d}"
+        e_lbl = f"{e_i // 60:02d}:{e_i % 60:02d}"
+        candidates.append(
+            {
+                "start": s_i,
+                "end": e_i,
+                "start_label": s_lbl,
+                "end_label": e_lbl,
+                "label": f"{s_lbl} - {e_lbl}",
+                "score": norm_score,
+                "source": "transcript+heatmap" if hm_val > 0 else "transcript",
+                "hook": best_hook,
+                "signals": signals,
+            }
+        )
+
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    selected: list[dict[str, Any]] = []
+    max_items = len(candidates) if top_k <= 0 else top_k
+    for cand in candidates:
+        if any(not (cand["end"] <= prev["start"] or cand["start"] >= prev["end"]) for prev in selected):
+            continue
+        selected.append(cand)
+        if len(selected) >= max_items:
+            break
+    return selected
 
 
 def generate_clip_metadata_from_transcript(

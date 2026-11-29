@@ -10,6 +10,7 @@ from vod_clipper import (
     build_word_by_word_ass,
     extract_word_timings_from_json3,
     generate_clip_metadata_from_transcript,
+    rank_viral_moments_from_transcript,
 )
 
 
@@ -114,6 +115,28 @@ class TestVodClipper(unittest.TestCase):
         self.assertIn("#mrbeast", tags)
         self.assertIn("#lamborghini", tags)
         self.assertNotIn("#streamer", tags)
+
+    def test_rank_viral_moments_from_transcript_prioritizes_hook_and_payoff(self) -> None:
+        events = [
+            # Boring segment 0s-30s
+            {"tStartMs": 0, "dDurationMs": 8000, "segs": [{"utf8": "We are driving down the road today."}]},
+            {"tStartMs": 10000, "dDurationMs": 8000, "segs": [{"utf8": "The weather is pretty normal right now."}]},
+            {"tStartMs": 20000, "dDurationMs": 8000, "segs": [{"utf8": "Nothing much is happening on this street."}]},
+            # Viral segment 40s-70s (strong hook + numbers + exclamation + payoff)
+            {"tStartMs": 40000, "dDurationMs": 4000, "segs": [{"utf8": "WAIT! Did the police just stop our $500,000 car?!"}]},
+            {"tStartMs": 45000, "dDurationMs": 6000, "segs": [{"utf8": "Bro this is CRAZY, look at the flashing lights!"}]},
+            {"tStartMs": 55000, "dDurationMs": 6000, "segs": [{"utf8": "We almost crashed into the barrier at 100 mph!"}]},
+            {"tStartMs": 64000, "dDurationMs": 5000, "segs": [{"utf8": "NO WAY we actually survived that!"}]},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            j3 = Path(tmp) / "vod.json3"
+            j3.write_text(json.dumps({"events": events}), encoding="utf-8")
+            moments = rank_viral_moments_from_transcript(j3, duration=80.0, clip_seconds=30, top_k=2)
+            self.assertGreaterEqual(len(moments), 1)
+            top = moments[0]
+            self.assertGreaterEqual(top["start"], 38)
+            self.assertIn("STRONG HOOK", top["signals"])
+            self.assertIn("police", top["hook"].lower())
 
     def test_build_vod_clip_command_face_track_captions_and_edits(self) -> None:
         cmd = build_vod_clip_command(

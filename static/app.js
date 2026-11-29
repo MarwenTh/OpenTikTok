@@ -833,22 +833,32 @@ document.getElementById("vodClipperForm").addEventListener("submit", async (e) =
     const grid = document.getElementById("vodMomentsGrid");
     panel.classList.remove("hidden");
     document.getElementById("vodVideoTitle").textContent = data.title || "VOD Moments";
-    document.getElementById("vodVideoMeta").textContent = data.has_heatmap
-      ? `${data.channel} • MOST-REPLAYED HEATMAP (${data.duration_string})`
-      : `${data.channel} • INTERVAL FALLBACK (NO HEATMAP ON VIDEO • ${data.duration_string})`;
+    const modeLabel =
+      data.analysis_mode === "transcript+heatmap"
+        ? "VIRAL TRANSCRIPT + HEATMAP"
+        : data.analysis_mode === "transcript"
+          ? "VIRAL TRANSCRIPT SCORING (HOOK + PACING + PAYOFF)"
+          : data.has_heatmap
+            ? "MOST-REPLAYED HEATMAP"
+            : "INTERVAL FALLBACK";
+    document.getElementById("vodVideoMeta").textContent =
+      `${data.channel} • ${modeLabel} (${data.duration_string})`;
 
     grid.innerHTML = "";
     (data.moments || []).forEach((m, idx) => {
       const card = document.createElement("article");
       card.className = "clip-card";
+      const sigLabel = (m.signals || []).length ? ` • ${(m.signals || []).join(" · ")}` : "";
       card.innerHTML = `
         <div class="thumb-wrap">
           <img src="${data.thumbnail || ""}" alt="" loading="lazy" />
-          <span class="badge">${m.start_label} – ${m.end_label}</span>
+          <span class="badge">${m.start_label || ""} – ${m.end_label || ""}</span>
         </div>
         <div class="card-body">
-          <span class="mono-kicker accent-lime">PEAK #${idx + 1} // ${m.score}% REPLAY SCORE</span>
+          <span class="mono-kicker accent-lime">RANK #${idx + 1} // ${m.score}% VIRAL SCORE</span>
           <div class="heat-bar"><div class="heat-bar-fill" style="width:${Math.min(100, m.score)}%"></div></div>
+          <p class="card-title vod-hook-preview" style="margin:0.2rem 0 0;font-size:0.86rem"></p>
+          <span class="mono-meta">${(m.source || "peak").toUpperCase()}${sigLabel}</span>
           <div class="input-row" style="margin-top:0.25rem">
             <input type="number" class="vod-start" value="${Math.floor(m.start)}" min="0" step="1" aria-label="Start seconds" style="width:88px" />
             <span class="mono-meta">to</span>
@@ -859,6 +869,12 @@ document.getElementById("vodClipperForm").addEventListener("submit", async (e) =
           </div>
         </div>
       `;
+      const hookEl = card.querySelector(".vod-hook-preview");
+      if (m.hook) {
+        hookEl.textContent = `"${m.hook}"`;
+      } else {
+        hookEl.remove();
+      }
       card.querySelector(".cut-one-btn").addEventListener("click", () => {
         const s = Number(card.querySelector(".vod-start").value);
         const en = Number(card.querySelector(".vod-end").value);

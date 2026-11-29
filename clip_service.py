@@ -692,8 +692,27 @@ def analyze_video(url: str, top_k: int = 5, clip_seconds: int = 45) -> dict[str,
         raise RuntimeError(proc.stderr.strip() or "Failed to analyze video.")
 
     info = json.loads(proc.stdout.splitlines()[0])
-    moments = extract_viral_moments(info, top_k=top_k, clip_seconds=clip_seconds)
     duration = info.get("duration") or 0
+    moments: list[dict[str, Any]] = []
+    try:
+        import tempfile
+        from vod_clipper import fetch_vod_subtitles_json3, rank_viral_moments_from_transcript
+
+        with tempfile.TemporaryDirectory() as tmp_sub:
+            j3 = fetch_vod_subtitles_json3(valid_url, Path(tmp_sub))
+            if j3:
+                moments = rank_viral_moments_from_transcript(
+                    j3,
+                    duration=float(duration or 0),
+                    clip_seconds=clip_seconds,
+                    top_k=top_k,
+                    heatmap=info.get("heatmap"),
+                )
+    except Exception as exc:  # noqa: BLE001
+        log_event(f"Transcript moment scoring skipped ({exc}); using heatmap/interval fallback.")
+
+    if not moments:
+        moments = extract_viral_moments(info, top_k=top_k, clip_seconds=clip_seconds)
     return {
         "id": info.get("id"),
         "url": valid_url,
@@ -704,6 +723,7 @@ def analyze_video(url: str, top_k: int = 5, clip_seconds: int = 45) -> dict[str,
         "view_count": info.get("view_count") or 0,
         "thumbnail": info.get("thumbnail"),
         "has_heatmap": bool(info.get("heatmap")),
+        "analysis_mode": moments[0].get("source", "interval") if moments else "interval",
         "moments": moments,
     }
 
@@ -719,9 +739,11 @@ def build_download_command(
     if is_section and (end_sec <= start_sec or start_sec < 0):
         raise ValueError("end_sec must be greater than start_sec (>= 0).")
 
-    # VOD section cuts prefer 720p HLS (4x smaller than 1080p DASH, avoids ffmpeg HTTP throttling).
+    # VOD section cuts prefer 720p30 HLS (4x smaller than 1080p DASH, 2x smaller than 720p60).
     fmt = (
+        "bestvideo[height<=720][fps<=30][vcodec^=avc1][protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
         "bestvideo[height<=720][vcodec^=avc1][protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
+        "bestvideo[height<=720][fps<=30][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
         "bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
         "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best"
         if is_section
