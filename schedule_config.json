@@ -2,11 +2,18 @@
   "sources": [
     "https://www.youtube.com/@ShxtsnGigsReacts",
     "ishowspeed",
-    "kaicenat"
+    "kaicenat",
+    "mrbeast"
   ],
+  "min_duration_seconds": 10,
   "max_duration_seconds": 90,
-  "clips_per_run": 3,
+  "clips_per_run": 2,
+  "schedule_days": 3,
   "vertical_crop": false,
+  "transform_for_tiktok": true,
+  "upload_mode": "browser",
+  "privacy_level": "SELF_ONLY",
+  "delete_after_hours": 2,
   "post_windows": {
     "default": [
       "07:45-09:45",

@@ -3,107 +3,419 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenTikTok — Viral Streamer & Podcast Clip Downloader</title>
+  <title>ClipsDigger // OpenTikTok Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header class="app-header">
-    <div class="container header-inner">
-      <div>
-        <h1>OpenTikTok</h1>
-        <p class="subtitle">Download viral YouTube Shorts &amp; TikTok clips of streamers &amp; podcasts</p>
+  <div class="studio-shell">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Studio navigation">
+      <div class="brand-block">
+        <div class="brand-mark">
+          <span class="tally-dot" id="tallyDot"></span>
+          <span class="mono-kicker">STUDIO // V2</span>
+        </div>
+        <h1 class="brand-title">CLIPS<span>DIGGER</span></h1>
+        <p class="brand-sub">Automated Shorts &amp; TikTok Ops</p>
       </div>
-      <label class="toggle-pill" title="Force 1080x1920 9:16 vertical crop if source is landscape">
-        <input type="checkbox" id="verticalToggle" />
-        <span>Force 9:16 Crop</span>
-      </label>
+
+      <nav class="side-nav" aria-label="Dashboard sections">
+        <button class="nav-item active" data-section="overview">
+          <span class="nav-index">01</span>
+          <span class="nav-label">Overview &amp; Logs</span>
+        </button>
+        <button class="nav-item" data-section="discover">
+          <span class="nav-index">02</span>
+          <span class="nav-label">Discover Shorts</span>
+          <span id="badgeResults" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-section="queue">
+          <span class="nav-index">03</span>
+          <span class="nav-label">Scheduled Queue</span>
+          <span id="badgeQueue" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-section="uploaded">
+          <span class="nav-index">04</span>
+          <span class="nav-label">Uploaded Archive</span>
+          <span id="badgeUploaded" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-section="vault">
+          <span class="nav-index">05</span>
+          <span class="nav-label">Local Vault</span>
+          <span id="badgeVault" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-section="schedule">
+          <span class="nav-index">06</span>
+          <span class="nav-label">Posting Schedule</span>
+        </button>
+        <button class="nav-item" data-section="vod">
+          <span class="nav-index">07</span>
+          <span class="nav-label">VOD Clipper</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="session-box">
+          <span class="mono-kicker">TIKTOK SESSION</span>
+          <p id="tiktokStatusBadge" class="session-status">Checking...</p>
+          <div class="session-actions">
+            <button id="browserLoginBtn" type="button" class="btn-outline btn-sm">Browser Login</button>
+            <button id="testUploadBtn" type="button" class="btn-outline btn-sm">Test Upload</button>
+          </div>
+        </div>
+        <label class="crop-switch" title="Force 1080x1920 9:16 vertical crop if source is landscape">
+          <input type="checkbox" id="verticalToggle" />
+          <span>FORCE 9:16 CROP</span>
+        </label>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuToggleBtn" class="btn-icon" type="button" aria-label="Toggle sidebar">☰</button>
+          <div>
+            <span class="mono-kicker" id="sectionKicker">SECTION 01 // OPERATIONS</span>
+            <h2 id="sectionHeading" class="topbar-title">Overview &amp; Live Telemetry</h2>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span id="liveClock" class="telemetry-pill">00:00:00</span>
+          <button id="refreshDownloadsBtn" type="button" class="btn-outline btn-sm">Sync</button>
+          <button id="runPipelineBtn" type="button" class="btn-lime">▶ Run Pipeline</button>
+        </div>
+      </header>
+
+      <main class="stage">
+        <p id="statusBanner" class="status-banner hidden" role="status"></p>
+
+        <!-- SECTION 01: OVERVIEW -->
+        <section class="view-section active" data-view="overview">
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <span class="mono-kicker">SCHEDULED POSTS</span>
+              <strong id="kpiScheduled" class="kpi-value">0</strong>
+              <span class="kpi-hint">Waiting for random slot</span>
+            </article>
+            <article class="kpi-card">
+              <span class="mono-kicker">UPLOADED TO TIKTOK</span>
+              <strong id="kpiUploaded" class="kpi-value accent-lime">0</strong>
+              <span class="kpi-hint">Auto-deleted after post</span>
+            </article>
+            <article class="kpi-card">
+              <span class="mono-kicker">DEDUPED HISTORY</span>
+              <strong id="kpiHistory" class="kpi-value">0</strong>
+              <span class="kpi-hint">Unique clips logged</span>
+            </article>
+            <article class="kpi-card">
+              <span class="mono-kicker">LOCAL VAULT</span>
+              <strong id="kpiVault" class="kpi-value">0</strong>
+              <span class="kpi-hint">MP4s ready on disk</span>
+            </article>
+          </div>
+
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">CONFIG // SCHEDULE_CONFIG.JSON</span>
+                <h3>Active Pipeline Rules</h3>
+              </div>
+              <span id="historyBadge" class="telemetry-pill">0 uploaded • 0 logged</span>
+            </div>
+            <p id="pipelineMeta" class="mono-meta">Loading schedule_config.json...</p>
+          </div>
+
+          <div class="hud-panel terminal-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">LIVE STREAM // STDOUT</span>
+                <h3>Activity Terminal</h3>
+              </div>
+              <span id="pipelineStatePill" class="state-pill">IDLE</span>
+            </div>
+            <pre id="liveLog" class="live-log">Waiting for studio activity...</pre>
+          </div>
+        </section>
+
+        <!-- SECTION 02: DISCOVER SHORTS -->
+        <section class="view-section" data-view="discover">
+          <div class="hud-panel">
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-tab="search" role="tab" aria-selected="true">Search YouTube Shorts</button>
+              <button class="tab" data-tab="url" role="tab" aria-selected="false">Direct Shorts / TikTok URL</button>
+            </div>
+
+            <form id="searchForm" class="control-form">
+              <div class="input-row">
+                <input id="searchQuery" type="text" placeholder="Streamer or podcast name (e.g. IShowSpeed, Kai Cenat, ShxtsnGigs)..." required />
+                <select id="searchCategory" aria-label="Category">
+                  <option value="all">All Clippers</option>
+                  <option value="streamers">Streamer Clips</option>
+                  <option value="podcasts">Podcast Clips</option>
+                </select>
+                <select id="maxDuration" aria-label="Max duration">
+                  <option value="60">&le; 60s</option>
+                  <option value="90" selected>&le; 90s</option>
+                  <option value="180">&le; 3m</option>
+                </select>
+                <button type="submit" class="btn-lime">Find Shorts</button>
+              </div>
+              <div class="chips" aria-label="Quick presets">
+                <button type="button" class="chip" data-preset="IShowSpeed">IShowSpeed</button>
+                <button type="button" class="chip" data-preset="Kai Cenat">Kai Cenat</button>
+                <button type="button" class="chip" data-preset="ShxtsnGigs">ShxtsnGigs</button>
+                <button type="button" class="chip" data-preset="CaseOh">CaseOh</button>
+                <button type="button" class="chip" data-preset="MrBeast">MrBeast</button>
+                <button type="button" class="chip" data-preset="Joe Rogan">Joe Rogan</button>
+                <button type="button" class="chip" data-preset="Theo Von">Theo Von</button>
+              </div>
+            </form>
+
+            <form id="urlForm" class="control-form hidden">
+              <div class="input-row">
+                <input id="vodUrl" type="url" placeholder="Paste YouTube Shorts (youtube.com/shorts/...) or TikTok URL..." required />
+                <button type="button" id="downloadFullBtn" class="btn-lime">Download Clip</button>
+                <button type="submit" class="btn-outline">Find Moments</button>
+              </div>
+              <div class="custom-range">
+                <label class="mono-meta">Trim (sec):
+                  <input id="customStart" type="number" min="0" step="1" placeholder="Start" />
+                </label>
+                <label class="mono-meta">to
+                  <input id="customEnd" type="number" min="1" step="1" placeholder="End" />
+                </label>
+                <button type="button" id="downloadRangeBtn" class="btn-outline">Download Range</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="resultsSection" class="hud-panel hidden">
+            <div class="panel-head">
+              <h3 id="resultsTitle">Results</h3>
+              <span id="resultsMeta" class="mono-meta"></span>
+            </div>
+            <div id="resultsGrid" class="card-grid"></div>
+          </div>
+        </section>
+
+        <!-- SECTION 03: SCHEDULED QUEUE -->
+        <section class="view-section" data-view="queue">
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">CALENDAR // UPCOMING POSTS</span>
+                <h3>Scheduled TikTok Queue</h3>
+              </div>
+              <div class="topbar-right">
+                <select id="queueStreamerFilter" aria-label="Filter by streamer">
+                  <option value="all" selected>All Streamers</option>
+                </select>
+                <button id="toggleQueueViewBtn" type="button" class="btn-outline btn-sm">List View</button>
+              </div>
+            </div>
+            <div id="calendarGrid" class="calendar-grid"></div>
+            <div id="postQueueList" class="queue-list hidden"></div>
+          </div>
+        </section>
+
+        <!-- SECTION 04: UPLOADED ARCHIVE -->
+        <section class="view-section" data-view="uploaded">
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">PUBLISHED // DEDUPLICATED</span>
+                <h3>Uploaded to TikTok</h3>
+              </div>
+              <span class="mono-meta">Local MP4 auto-deleted after publish</span>
+            </div>
+            <div id="uploadedList" class="archive-grid"></div>
+          </div>
+        </section>
+
+        <!-- SECTION 05: LOCAL VAULT -->
+        <section class="view-section" data-view="vault">
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">ACTIVE JOBS &amp; DISK STORAGE</span>
+                <h3>Local Vault</h3>
+              </div>
+              <span class="mono-meta">downloads/*.mp4</span>
+            </div>
+            <div id="jobsList" class="queue-list"></div>
+            <div id="downloadsList" class="vault-grid"></div>
+          </div>
+        </section>
+
+        <!-- SECTION 06: POSTING SCHEDULE -->
+        <section class="view-section" data-view="schedule">
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">UPCOMING SLOTS // EDIT PER VIDEO</span>
+                <h3>Scheduled Post Times</h3>
+              </div>
+              <span class="mono-meta">Change exact date &amp; time for any queued clip</span>
+            </div>
+            <div id="schedulePostsList" class="queue-list"></div>
+          </div>
+
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">AUTO WINDOWS // SCHEDULE_CONFIG.JSON</span>
+                <h3>Random Posting Windows</h3>
+              </div>
+              <span class="mono-meta">Format: HH:MM-HH:MM (comma-separated)</span>
+            </div>
+            <form id="scheduleConfigForm" class="control-form">
+              <label class="mono-meta">Default daily windows (Mon, Fri, Sat):
+                <input id="winDefaultInput" type="text" placeholder="07:45-09:45, 10:45-12:45, 16:45-18:45, 19:45-22:30" required />
+              </label>
+              <label class="mono-meta">Peak weekday windows (Tue, Wed, Thu):
+                <input id="winMidweekInput" type="text" placeholder="13:45-17:45, 19:45-22:30" />
+              </label>
+              <label class="mono-meta">Sunday peak windows (Sun):
+                <input id="winSunInput" type="text" placeholder="08:45-09:15, 11:45-13:15, 16:45-18:45, 19:45-22:30" />
+              </label>
+              <div class="input-row">
+                <label class="mono-meta" style="flex:1">Sources (comma-separated URLs or streamer names):
+                  <input id="cfgSourcesInput" type="text" />
+                </label>
+                <label class="mono-meta">Clips / run:
+                  <input id="cfgClipsPerRun" type="number" min="1" max="10" value="3" style="width:90px" />
+                </label>
+              </div>
+              <div>
+                <button type="submit" class="btn-lime">Save Schedule Config</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- SECTION 07: VOD CLIPPER (FULL STREAMS & PODCASTS) -->
+        <section class="view-section" data-view="vod">
+          <div class="hud-panel">
+            <div class="panel-head">
+              <div>
+                <span class="mono-kicker">ORIGINAL CLIPS // HEATMAP + WORD CAPTIONS</span>
+                <h3>Cut Clips from Full Stream or Podcast VOD</h3>
+              </div>
+              <span class="mono-meta">Clean 9:16 crop • Zero blur/pitch hacks</span>
+            </div>
+
+            <form id="vodClipperForm" class="control-form">
+              <div class="input-row">
+                <input id="vodClipperUrl" type="url" placeholder="Paste full YouTube stream VOD or podcast URL..." required />
+                <select id="vodClipLength" aria-label="Clip duration">
+                  <option value="30">30s clips</option>
+                  <option value="45" selected>45s clips</option>
+                  <option value="60">60s clips</option>
+                </select>
+                <select id="vodTopK" aria-label="Number of peaks">
+                  <option value="0" selected>All possible clips</option>
+                  <option value="5">Top 5 peaks</option>
+                  <option value="10">Top 10 peaks</option>
+                  <option value="20">Top 20 peaks</option>
+                </select>
+                <button type="submit" class="btn-lime">Analyze Heatmap</button>
+              </div>
+
+              <div class="vod-options-row">
+                <label class="crop-switch">
+                  <input type="checkbox" id="vodCaptionsToggle" checked />
+                  <span>BURN WORD-BY-WORD CAPTIONS</span>
+                </label>
+                <label class="crop-switch">
+                  <input type="checkbox" id="vodCropToggle" checked />
+                  <span>9:16 VERTICAL CROP</span>
+                </label>
+                <label class="crop-switch">
+                  <input type="checkbox" id="vodScheduleToggle" checked />
+                  <span>AUTO-SCHEDULE TO QUEUE</span>
+                </label>
+              </div>
+
+              <input id="vodHookInput" type="text" maxlength="80" placeholder="Optional on-screen hook banner (e.g. Speed did NOT expect this...)" />
+            </form>
+          </div>
+
+          <div id="vodMomentsPanel" class="hud-panel hidden">
+            <div class="panel-head">
+              <div>
+                <span id="vodVideoMeta" class="mono-kicker">HEATMAP PEAKS</span>
+                <h3 id="vodVideoTitle">Detected Moments</h3>
+              </div>
+              <button id="vodCutAllBtn" type="button" class="btn-lime btn-sm">Cut &amp; Caption All Peaks</button>
+            </div>
+            <div id="vodMomentsGrid" class="card-grid"></div>
+          </div>
+        </section>
+      </main>
     </div>
-  </header>
+  </div>
 
-  <main class="container main-layout">
-    <section class="panel" aria-label="Automated Pipeline">
-      <div class="section-head">
+  <div id="pipelineModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pipelineModalTitle">
+    <div class="modal-card hud-panel">
+      <div class="panel-head">
         <div>
-          <h2>Auto Pipeline (schedule_config.json)</h2>
-          <p id="pipelineMeta" class="muted">Loading config...</p>
+          <span class="mono-kicker">PIPELINE TARGETS // SELECT SOURCES</span>
+          <h3 id="pipelineModalTitle">Choose Streamers to Run</h3>
         </div>
-        <button id="runPipelineBtn" type="button" class="btn-primary">Run Auto Pipeline Now</button>
+        <button id="closePipelineModalBtn" type="button" class="btn-icon" aria-label="Close">✕</button>
       </div>
-      <div id="postQueueList" class="jobs-list"></div>
-      <details open>
-        <summary class="muted" style="cursor:pointer;margin-bottom:0.5rem">Live Activity Log</summary>
-        <pre id="liveLog" class="live-log">Waiting for activity...</pre>
-      </details>
-    </section>
-
-    <section class="panel controls-panel" aria-label="Search Shorts or paste TikTok/Shorts URL">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="search" role="tab" aria-selected="true">Search YouTube Shorts</button>
-        <button class="tab" data-tab="url" role="tab" aria-selected="false">Paste Shorts / TikTok URL</button>
+      <div id="modalSourcesList" class="modal-sources"></div>
+      <label class="mono-meta" style="display:grid;gap:0.35rem;margin-top:0.75rem">
+        Add one-off streamer or YouTube channel URL (optional):
+        <input id="modalCustomSource" type="text" placeholder="e.g. CaseOh or https://www.youtube.com/@Channel" />
+      </label>
+      <div class="modal-actions">
+        <button id="cancelPipelineModalBtn" type="button" class="btn-outline">Cancel</button>
+        <button id="startSelectedBtn" type="button" class="btn-outline">Run Selected</button>
+        <button id="startAllBtn" type="button" class="btn-lime">▶ Run All Streamers</button>
       </div>
+    </div>
+  </div>
 
-      <form id="searchForm" class="control-form">
-        <div class="input-row">
-          <input id="searchQuery" type="text" placeholder="Streamer or podcast name (e.g. Kai Cenat, CaseOh, Joe Rogan)..." required />
-          <select id="searchCategory" aria-label="Category">
-            <option value="all">All Clippers</option>
-            <option value="streamers">Streamer Clips</option>
-            <option value="podcasts">Podcast Clips</option>
-          </select>
-          <select id="maxDuration" aria-label="Max duration">
-            <option value="60">&le; 60s Shorts</option>
-            <option value="90" selected>&le; 90s Shorts</option>
-            <option value="180">&le; 3m Shorts</option>
-          </select>
-          <button type="submit" class="btn-primary">Find Shorts</button>
+  <div id="queuePreviewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="queueModalTitle">
+    <div class="modal-card queue-modal-card hud-panel">
+      <div class="panel-head">
+        <div>
+          <span id="qmMeta" class="mono-kicker">QUEUED CLIP // PREVIEW &amp; EDIT</span>
+          <h3 id="queueModalTitle">Edit Scheduled Video</h3>
         </div>
-        <div class="chips" aria-label="Quick presets">
-          <button type="button" class="chip" data-preset="Kai Cenat">Kai Cenat</button>
-          <button type="button" class="chip" data-preset="IShowSpeed">IShowSpeed</button>
-          <button type="button" class="chip" data-preset="CaseOh">CaseOh</button>
-          <button type="button" class="chip" data-preset="Joe Rogan">Joe Rogan</button>
-          <button type="button" class="chip" data-preset="Theo Von">Theo Von</button>
-          <button type="button" class="chip" data-preset="Adin Ross">Adin Ross</button>
+        <button id="closeQueueModalBtn" type="button" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="queue-modal-body">
+        <div class="queue-modal-video-wrap">
+          <video id="qmVideo" controls playsinline preload="metadata"></video>
         </div>
-      </form>
-
-      <form id="urlForm" class="control-form hidden">
-        <div class="input-row">
-          <input id="vodUrl" type="url" placeholder="Paste YouTube Shorts (youtube.com/shorts/...) or TikTok URL..." required />
-          <button type="button" id="downloadFullBtn" class="btn-primary">Download Clip</button>
-          <button type="submit" class="btn-secondary">Inspect / Moments</button>
-        </div>
-        <div class="custom-range">
-          <label>Custom clip (optional sec):
-            <input id="customStart" type="number" min="0" step="1" placeholder="Start (s)" />
+        <form id="queueEditForm" class="control-form">
+          <label class="field-stack">
+            <span class="mono-kicker">TITLE / TIKTOK CAPTION</span>
+            <textarea id="qmDescription" rows="3" maxlength="300" placeholder="Enter video title or caption..."></textarea>
           </label>
-          <label>to
-            <input id="customEnd" type="number" min="1" step="1" placeholder="End (s)" />
+          <label class="field-stack">
+            <span class="mono-kicker">HASHTAGS (SPACE-SEPARATED)</span>
+            <input id="qmHashtags" type="text" placeholder="#mrbeast #fyp #viral #clips" />
           </label>
-          <button type="button" id="downloadRangeBtn" class="btn-secondary">Download Range</button>
-        </div>
-      </form>
-
-      <p id="statusBanner" class="status-banner hidden" role="status"></p>
-    </section>
-
-    <section id="resultsSection" class="panel hidden" aria-label="Clip results">
-      <div class="section-head">
-        <h2 id="resultsTitle">Results</h2>
-        <span id="resultsMeta" class="muted"></span>
+          <label class="field-stack">
+            <span class="mono-kicker">SCHEDULED TIME</span>
+            <input id="qmScheduledAt" type="datetime-local" />
+          </label>
+          <p id="qmFilename" class="mono-meta" style="margin:0;word-break:break-all"></p>
+          <div class="modal-actions">
+            <button id="cancelQueueModalBtn" type="button" class="btn-outline">Cancel</button>
+            <button type="submit" class="btn-lime">Save Changes</button>
+          </div>
+        </form>
       </div>
-      <div id="resultsGrid" class="card-grid"></div>
-    </section>
-
-    <section class="panel" aria-label="Downloads and queue">
-      <div class="section-head">
-        <h2>Downloads &amp; Queue</h2>
-        <button id="refreshDownloadsBtn" type="button" class="btn-ghost">Refresh</button>
-      </div>
-      <div id="jobsList" class="jobs-list"></div>
-      <div id="downloadsList" class="downloads-grid"></div>
-    </section>
-  </main>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

@@ -1,0 +1,568 @@
+"""VOD Clipper: cut heatmap peaks from full streams/podcasts and burn word-by-word captions."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import subprocess
+import tempfile
+import textwrap
+import uuid
+from pathlib import Path
+from typing import Any
+
+from auto_pipeline import DEFAULT_CONFIG_PATH, POST_QUEUE_PATH, load_schedule_config
+from clip_service import (
+    SAFE_FILENAME_RE,
+    _escape_drawtext,
+    build_download_command,
+    extract_video_id,
+    log_event,
+    record_downloaded_video,
+    run_logged_subprocess,
+    validate_clip_url,
+)
+from notifier import notify_async
+from tiktok_poster import (
+    _detect_creator_tags,
+    extract_description_and_hashtags,
+    load_post_queue,
+    pick_random_post_time,
+    save_post_queue,
+)
+
+ASS_HEADER = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,74,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,60,60,340,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def _format_ass_time(seconds: float) -> str:
+    """Format seconds as ASS timestamp H:MM:SS.cs."""
+    total_cs = max(0, int(round(seconds * 100)))
+    cs = total_cs % 100
+    total_sec = total_cs // 100
+    hrs, rem = divmod(total_sec, 3600)
+    mins, secs = divmod(rem, 60)
+    return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
+
+
+def _escape_ass_text(text: str) -> str:
+    """Escape ASS control characters."""
+    return text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
+
+
+def _escape_ffmpeg_filter_path(path: Path) -> str:
+    """Escape a Windows/POSIX file path for ffmpeg's ass='...' filter."""
+    return str(path.resolve()).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+def fetch_vod_subtitles_json3(url: str, temp_dir: Path) -> Path | None:
+    """Download English auto/manual YouTube subtitles in json3 format (word-level timings)."""
+    valid_url = validate_clip_url(url)
+    cmd = [
+        "yt-dlp",
+        "--skip-download",
+        "--write-auto-sub",
+        "--write-sub",
+        "--sub-lang",
+        "en,en-US,en-GB",
+        "--sub-format",
+        "json3",
+        "--no-playlist",
+        "--no-warnings",
+        "--no-update",
+        "-o",
+        str(temp_dir / "%(id)s.%(ext)s"),
+        valid_url,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=45)
+    if proc.returncode != 0:
+        log_event("No YouTube json3 subtitles available; continuing without burned captions.")
+        return None
+    matches = sorted(temp_dir.glob("*.json3"))
+    return matches[0] if matches else None
+
+
+def extract_word_timings_from_json3(
+    json3_path: Path,
+    start_sec: float,
+    end_sec: float,
+) -> list[tuple[str, float, float]]:
+    """Extract strictly non-overlapping (word, rel_start, rel_end) tuples inside [start_sec, end_sec]."""
+    data = json.loads(json3_path.read_text(encoding="utf-8", errors="replace"))
+    events = data.get("events") or []
+    clip_dur = max(0.1, end_sec - start_sec)
+
+    raw_words: list[tuple[str, float]] = []
+    seen_word_keys: set[tuple[str, int]] = set()
+    for ev in events:
+        t_start_ms = ev.get("tStartMs")
+        segs = ev.get("segs")
+        if t_start_ms is None or not segs:
+            continue
+        ev_dur_sec = float(ev.get("dDurationMs") or 0) / 1000.0
+        ev_tokens: list[tuple[str, float]] = []
+        for seg in segs:
+            cleaned = re.sub(r"[\u200b-\u200f\ufeff]+", "", str(seg.get("utf8") or ""))
+            word = re.sub(r"\s+", " ", cleaned).strip()
+            if not word or word in {"[Music]", "[Applause]"}:
+                continue
+            word_sec = (float(t_start_ms) + float(seg.get("tOffsetMs") or 0)) / 1000.0
+            if start_sec <= word_sec < end_sec:
+                for token in word.split():
+                    ev_tokens.append((token, round(word_sec - start_sec, 3)))
+
+        if not ev_tokens:
+            continue
+
+        # Spread tokens evenly if a manual caption gave multiple words the exact same timestamp.
+        if len(ev_tokens) > 1 and len({t for _, t in ev_tokens}) == 1:
+            base_t = ev_tokens[0][1]
+            span = max(0.25, min(ev_dur_sec or (0.3 * len(ev_tokens)), clip_dur - base_t))
+            step = span / len(ev_tokens)
+            ev_tokens = [(tok, round(base_t + idx * step, 3)) for idx, (tok, _) in enumerate(ev_tokens)]
+
+        # Deduplicate dual-layer YouTube styled captions (same word & timestamp with different pPenId).
+        for tok, rel_t in ev_tokens:
+            key = (tok.lower(), int(round(rel_t * 20)))  # 50ms bucket
+            if key in seen_word_keys:
+                continue
+            seen_word_keys.add(key)
+            raw_words.append((tok, rel_t))
+
+    raw_words.sort(key=lambda item: item[1])
+
+    timed: list[tuple[str, float, float]] = []
+    for idx, (word, w_start) in enumerate(raw_words):
+        if timed and w_start < timed[-1][2]:
+            w_start = timed[-1][2]
+        if w_start >= clip_dur:
+            break
+        next_start = raw_words[idx + 1][1] if idx + 1 < len(raw_words) else clip_dur
+        if next_start <= w_start:
+            next_start = min(clip_dur, w_start + 0.15)
+        w_end = min(clip_dur, next_start, w_start + 0.85)
+        if w_end <= w_start + 0.02:
+            continue
+        timed.append((word, round(w_start, 3), round(w_end, 3)))
+    return timed
+
+
+def build_word_by_word_ass(
+    words: list[tuple[str, float, float]],
+    output_ass_path: Path,
+    words_per_chunk: int = 3,
+) -> Path | None:
+    """Generate a styled ASS file with dynamic 3-word chunks locked to a fixed lower-center position."""
+    if not words:
+        return None
+
+    lines = [ASS_HEADER.rstrip()]
+    chunk_size = max(1, min(words_per_chunk, 5))
+    for i in range(0, len(words), chunk_size):
+        chunk = words[i : i + chunk_size]
+        for active_idx, (_, w_start, w_end) in enumerate(chunk):
+            rendered_tokens = []
+            for j, (tok, _, _) in enumerate(chunk):
+                safe = _escape_ass_text(tok.upper())
+                if j == active_idx:
+                    # Acid lime active-word pop (ASS uses BGR: &H00FFCC& = #ccff00)
+                    rendered_tokens.append(r"{\c&H00FFCC&\fscx108\fscy108}" + safe + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+                else:
+                    rendered_tokens.append(safe)
+            # Lock exact screen position so libass never shifts captions up/down.
+            text = r"{\an2\pos(540,1540)}" + " ".join(rendered_tokens)
+            lines.append(
+                f"Dialogue: 0,{_format_ass_time(w_start)},{_format_ass_time(w_end)},Default,,0,0,0,,{text}"
+            )
+
+    output_ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output_ass_path
+
+
+def compute_face_track_crop(video_path: Path) -> tuple[int, int, str] | None:
+    """Detect speaker faces across the clip with OpenCV and build a dynamic ffmpeg crop expression."""
+    try:
+        import cv2
+    except ImportError:
+        log_event("OpenCV not installed; using center 9:16 crop.")
+        return None
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return None
+
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if vw <= 0 or vh <= 0:
+            return None
+
+        crop_w = min(vw, int(vh * 9 / 16)) & ~1
+        if crop_w <= 0 or crop_w >= vw - 10:
+            # Video is already vertical 9:16.
+            return None
+
+        cascade_cls = getattr(cv2, "CascadeClassifier", None)
+        if cascade_cls is None or not hasattr(cv2, "data"):
+            log_event("Face tracking skipped: installed OpenCV build lacks CascadeClassifier (using center 9:16 crop).")
+            return None
+        cascade_path = str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
+        detector = cascade_cls(cascade_path)
+        if detector.empty():
+            return None
+
+        step = max(1, int(round(fps)))  # Sample 1 frame per second
+        segments: list[tuple[float, float, int]] = []
+        last_x = (vw - crop_w) // 2
+        detected_count = 0
+
+        for frame_idx in range(0, max(1, total_frames), step):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = detector.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(48, 48))
+            if len(faces) > 0:
+                # Track the largest/most prominent face
+                fx, _fy, fw, _fh = max(faces, key=lambda b: b[2] * b[3])
+                cx = fx + fw / 2.0
+                target_x = max(0, min(vw - crop_w, int(cx - crop_w / 2.0)))
+                # Smooth small jitter while allowing real speaker switches
+                last_x = target_x if abs(target_x - last_x) > crop_w * 0.25 else int(last_x * 0.65 + target_x * 0.35)
+                detected_count += 1
+
+            t_start = round(frame_idx / fps, 2)
+            t_end = round((frame_idx + step) / fps, 2)
+            if segments and abs(segments[-1][2] - last_x) < 12:
+                prev_s, _prev_e, prev_x = segments[-1]
+                segments[-1] = (prev_s, t_end, prev_x)
+            else:
+                segments.append((t_start, t_end, last_x))
+
+        if detected_count == 0 or not segments:
+            return None
+
+        log_event(f"Face tracking locked on {detected_count} sample(s) across {len(segments)} camera zone(s).")
+        if len(segments) == 1:
+            return crop_w, vh, str(segments[0][2])
+
+        # Cap expression complexity to 20 zones for ffmpeg filtergraph speed.
+        zones = segments[:20]
+        expr_parts = [f"between(t,{s},{e})*{x}" for s, e, x in zones]
+        fallback_x = zones[-1][2]
+        expr = f"if(lt(t,{zones[-1][1]}),{'+'.join(expr_parts)},{fallback_x})"
+        return crop_w, vh, expr
+    finally:
+        cap.release()
+
+
+def build_vod_clip_command(
+    input_path: Path,
+    output_path: Path,
+    ass_path: Path | None = None,
+    crop_9x16: bool = True,
+    hook_text: str = "",
+    duration_sec: float = 45.0,
+    face_crop: tuple[int, int, str] | None = None,
+) -> list[str]:
+    """Build ffmpeg command: face-tracked 9:16 crop + word captions + progress bar + color/audio transforms."""
+    vf_parts: list[str] = []
+    escaped_hook = _escape_drawtext(hook_text)
+    if crop_9x16:
+        if face_crop is not None:
+            cw, ch, x_expr = face_crop
+            vf_parts.append(f"crop={cw}:{ch}:x='{x_expr}':y=0,scale=1080:1920:flags=fast_bilinear")
+        else:
+            vf_parts.append(r"crop=min(iw\,ih*9/16):ih,scale=1080:1920:flags=fast_bilinear")
+    else:
+        vf_parts.append("scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black")
+
+    vf_parts.append("eq=contrast=1.04:saturation=1.08:brightness=0.01")
+    vf_parts.append("setpts=PTS/1.03")
+
+    if ass_path is not None:
+        vf_parts.append(f"ass='{_escape_ffmpeg_filter_path(ass_path)}'")
+
+    if escaped_hook:
+        font_opt = ""
+        for font_candidate in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"):
+            if Path(font_candidate).is_file():
+                font_opt = f"fontfile='{font_candidate.replace(':', r'\:')}':"
+                break
+        # Persistent 1-2 line bold white hook overlaid cleanly near the top of the full-screen 9:16 video.
+        wrapped = textwrap.wrap(escaped_hook, width=32)[:2]
+        start_y = 185 if len(wrapped) == 1 else 160
+        for line_idx, hook_line in enumerate(wrapped):
+            y_pos = start_y + line_idx * 68
+            vf_parts.append(
+                f"drawtext={font_opt}text='{hook_line}':fontcolor=white:fontsize=46:"
+                f"borderw=4:bordercolor=black:box=1:boxcolor=black@0.55:boxborderw=12:"
+                f"x=(w-text_w)/2:y={y_pos}"
+            )
+
+    eff_dur = max(3.0, round(float(duration_sec or 45.0) / 1.03, 2))
+    filter_complex = (
+        f"[0:v]{','.join(vf_parts)}[base];"
+        "color=c=0xccff00@0.9:s=1080x8[bar];"
+        f"[base][bar]overlay=x='-W+min(W,W*t/{eff_dur})':y=H-8:shortest=1[v]"
+    )
+
+    return [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-map_metadata",
+        "-1",
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[v]",
+        "-map",
+        "0:a?",
+        "-af",
+        "asetrate=44100*1.02,aresample=44100,atempo=1.01,equalizer=f=300:width_type=h:width=200:g=2,equalizer=f=3000:width_type=h:width=1000:g=-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-r",
+        "30",
+        "-crf",
+        "22",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+
+
+_HOOK_STOPWORDS = {
+    "about", "after", "again", "around", "because", "before", "being", "between",
+    "could", "drive", "every", "first", "going", "gonna", "great", "never", "other",
+    "really", "right", "should", "since", "still", "their", "there", "these", "thing",
+    "think", "those", "through", "today", "under", "video", "watch", "where", "which",
+    "while", "would", "youre", "theyre", "thats", "cant", "dont", "wont", "didnt",
+}
+_PUNCHY_WORDS_RE = re.compile(
+    r"\b(?:crazy|insane|police|crash(?:ed)?|million|billion|thousand|secret|wait|impossible|broke|won|lost|banned|caught|wild|actually)\b",
+    re.IGNORECASE,
+)
+
+
+def generate_clip_metadata_from_transcript(
+    words: list[tuple[str, float, float]],
+    vod_title: str = "",
+    channel: str = "",
+    manual_hook: str = "",
+) -> tuple[str, str, list[str]]:
+    """Derive a unique on-screen hook, TikTok caption, and topic/creator hashtags from clip speech."""
+    transcript = re.sub(r"\s+", " ", " ".join(w[0] for w in words)).strip()
+    best_quote = ""
+    if transcript:
+        # Split on sentence punctuation; fall back to 9-word chunks for unpunctuated auto-captions.
+        raw_sents = [s.strip(" -–—\"'") for s in re.split(r"(?<=[.!?])\s+", transcript) if s.strip()]
+        if len(raw_sents) == 1 and len(raw_sents[0].split()) > 16:
+            toks = raw_sents[0].split()
+            raw_sents = [" ".join(toks[i : i + 9]) for i in range(0, len(toks), 9)]
+
+        best_score = -1
+        for sent in raw_sents:
+            wc = len(sent.split())
+            if wc < 3 or len(sent) > 105:
+                continue
+            score = 0
+            if "?" in sent or "!" in sent:
+                score += 4
+            if re.search(r"[\$%]|\b\d+\b", sent):
+                score += 3
+            if _PUNCHY_WORDS_RE.search(sent):
+                score += 2
+            if 5 <= wc <= 11:
+                score += 2
+            if score > best_score:
+                best_score = score
+                best_quote = sent
+
+        if not best_quote:
+            best_quote = " ".join(transcript.split()[:10]).strip(" ,;:-")
+
+    clean_hook = manual_hook.strip()
+    if not clean_hook and best_quote:
+        clean_hook = best_quote if len(best_quote) <= 68 else best_quote[:68].rsplit(" ", 1)[0].strip(" ,;:-")
+
+    if manual_hook.strip():
+        description = manual_hook.strip()[:120]
+    elif best_quote:
+        description = f'"{best_quote}"'
+        if channel and channel.lower() != "unknown" and len(description) + len(channel) + 4 <= 135:
+            description = f"{description} — {channel}"
+    else:
+        description, _ = extract_description_and_hashtags({"title": vod_title, "description": vod_title, "channel": channel})
+
+    hashtags: list[str] = []
+    seen: set[str] = set()
+
+    def _add_tag(tag: str) -> None:
+        low = tag.lower()
+        if low not in seen and len(hashtags) < 6:
+            seen.add(low)
+            hashtags.append(low)
+
+    for ctag in _detect_creator_tags(f"{vod_title} {best_quote}", channel):
+        _add_tag(ctag)
+
+    # Add up to 2 topical hashtags from the VOD title and spoken hook.
+    topic_added = 0
+    for token in re.findall(r"[A-Za-z]{5,}", f"{vod_title} {best_quote}"):
+        low = token.lower()
+        if low in _HOOK_STOPWORDS or f"#{low}" in seen:
+            continue
+        _add_tag(f"#{low}")
+        topic_added += 1
+        if topic_added >= 2:
+            break
+
+    for base_tag in ("#fyp", "#viral", "#clips", "#shorts"):
+        _add_tag(base_tag)
+
+    return clean_hook, description, hashtags
+
+
+def cut_vod_moment(
+    url: str,
+    start_sec: float,
+    end_sec: float,
+    downloads_dir: Path,
+    title: str = "",
+    channel: str = "",
+    burn_captions: bool = True,
+    crop_9x16: bool = True,
+    hook_text: str = "",
+    schedule_after: bool = True,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+    queue_path: Path = POST_QUEUE_PATH,
+) -> dict[str, Any]:
+    """Cut a heatmap moment from a full VOD/stream, burn captions, and optionally schedule it."""
+    valid_url = validate_clip_url(url)
+    if end_sec <= start_sec or start_sec < 0:
+        raise ValueError("end_sec must be greater than start_sec (>= 0).")
+
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    vid = extract_video_id(valid_url)
+    clip_tag = f"{vid}_{int(start_sec)}s_{uuid.uuid4().hex[:5]}"
+    safe_title = SAFE_FILENAME_RE.sub("_", (title or "vod_clip")[:45]).strip("_") or "vod_clip"
+    final_name = f"{clip_tag}_{safe_title}_vod.mp4"
+    final_path = downloads_dir / final_name
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        raw_template = str(tmp_dir / f"{clip_tag}.%(ext)s")
+        log_event(f"VOD Clipper: downloading {int(start_sec)}s-{int(end_sec)}s from {valid_url}...")
+        dl_cmd = build_download_command(valid_url, raw_template, start_sec=start_sec, end_sec=end_sec)
+        if run_logged_subprocess(dl_cmd, timeout=900) != 0:
+            raise RuntimeError("yt-dlp failed to download the VOD segment.")
+
+        matches = sorted(tmp_dir.glob(f"{clip_tag}*.mp4"))
+        if not matches:
+            raise RuntimeError("VOD segment MP4 was not found after download.")
+        raw_mp4 = matches[0]
+
+        ass_path: Path | None = None
+        words: list[tuple[str, float, float]] = []
+        if burn_captions:
+            log_event("VOD Clipper: extracting word-level captions from YouTube...")
+            json3 = fetch_vod_subtitles_json3(valid_url, tmp_dir)
+            if json3:
+                words = extract_word_timings_from_json3(json3, start_sec, end_sec)
+                ass_path = build_word_by_word_ass(words, tmp_dir / "captions.ass")
+                log_event(
+                    f"VOD Clipper: generated {len(words)} timed caption word(s)."
+                    if ass_path
+                    else "VOD Clipper: no spoken words found in this segment."
+                )
+
+        auto_hook, desc, hashtags = generate_clip_metadata_from_transcript(
+            words,
+            vod_title=title or safe_title.replace("_", " "),
+            channel=channel,
+            manual_hook=hook_text,
+        )
+        log_event(f"VOD Clipper: auto-title -> {desc} {' '.join(hashtags)}")
+
+        face_crop = compute_face_track_crop(raw_mp4) if crop_9x16 else None
+        log_event(f"VOD Clipper: rendering face-tracked 9:16 clip '{final_name}'...")
+        ff_cmd = build_vod_clip_command(
+            raw_mp4,
+            final_path,
+            ass_path=ass_path,
+            crop_9x16=crop_9x16,
+            hook_text=auto_hook,
+            duration_sec=end_sec - start_sec,
+            face_crop=face_crop,
+        )
+        if run_logged_subprocess(ff_cmd, timeout=300) != 0 or not final_path.is_file():
+            raise RuntimeError("ffmpeg failed to render the VOD clip.")
+
+    record_downloaded_video(
+        downloads_dir / "downloaded_history.json",
+        clip_tag,
+        f"{valid_url}#t={int(start_sec)}",
+        final_name,
+    )
+
+    scheduled_at = None
+    if schedule_after:
+        cfg = load_schedule_config(config_path)
+        windows = cfg.get("post_windows") or ["16:45-18:45"]
+        post_dt = pick_random_post_time(windows)
+        scheduled_at = post_dt.isoformat(timespec="minutes")
+        queue = load_post_queue(queue_path)
+        queue.insert(
+            0,
+            {
+                "clip_id": clip_tag,
+                "source_url": f"{valid_url}&t={int(start_sec)}s" if "?" in valid_url else f"{valid_url}?t={int(start_sec)}s",
+                "channel": channel or "VOD Clip",
+                "view_count": 0,
+                "filename": final_name,
+                "edited_filename": final_name,
+                "description": desc,
+                "hashtags": hashtags,
+                "added_date": dt.date.today().isoformat(),
+                "scheduled_at": scheduled_at,
+                "status": "scheduled",
+            },
+        )
+        save_post_queue(queue_path, queue)
+        log_event(f"VOD Clipper: scheduled '{final_name}' for {scheduled_at}!")
+        notify_async(f"🎬 VOD Clip Ready & Scheduled\n{desc}\nPost time: {scheduled_at}\n{' '.join(hashtags)}")
+    else:
+        log_event(f"VOD Clipper: saved '{final_name}' to Local Vault.")
+
+    return {
+        "clip_id": clip_tag,
+        "filename": final_name,
+        "captioned": ass_path is not None,
+        "scheduled_at": scheduled_at,
+        "description": desc,
+        "hashtags": hashtags,
+    }

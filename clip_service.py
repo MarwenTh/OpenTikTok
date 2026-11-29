@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
+import shutil
 import subprocess
+import textwrap
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -15,22 +21,39 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
+ISO_DUR_RE = re.compile(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$")
+BASE_DIR = Path(__file__).resolve().parent
+
 LOG_BUFFER: deque[str] = deque(maxlen=250)
 LOG_LOCK = threading.Lock()
+ACTIVITY_LOG_PATH = BASE_DIR / "downloads" / "activity.log"
 
 
 def log_event(message: str) -> None:
-    """Print and store a timestamped real-time log line."""
-    ts = dt.datetime.now().strftime("%H:%M:%S")
+    """Print, buffer, and persist a timestamped real-time log line."""
+    ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {message}"
     with LOG_LOCK:
         LOG_BUFFER.append(line)
+        try:
+            ACTIVITY_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with ACTIVITY_LOG_PATH.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
     print(line, flush=True)
 
 
 def get_logs() -> list[str]:
-    """Return a snapshot of recent real-time log lines."""
+    """Return recent real-time log lines, seeding from activity.log if empty."""
     with LOG_LOCK:
+        if not LOG_BUFFER and ACTIVITY_LOG_PATH.is_file():
+            try:
+                tail = ACTIVITY_LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+                LOG_BUFFER.extend(tail)
+            except OSError:
+                pass
         return list(LOG_BUFFER)
 
 
@@ -69,6 +92,63 @@ ALLOWED_CLIP_HOSTS = {
 }
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+YT_ID_RE = re.compile(r"(?:shorts/|v=|youtu\.be/)([A-Za-z0-9_-]{11})")
+TIKTOK_ID_RE = re.compile(r"/video/(\d+)")
+
+
+def extract_video_id(url: str) -> str:
+    """Extract a canonical video ID from a YouTube or TikTok URL."""
+    for pattern in (YT_ID_RE, TIKTOK_ID_RE):
+        m = pattern.search(url)
+        if m:
+            return m.group(1)
+    return url.strip()
+
+
+def load_download_history(history_path: Path) -> list[dict[str, Any]]:
+    """Load the persistent log of all downloaded video IDs."""
+    if not history_path.is_file():
+        return []
+    try:
+        data = json.loads(history_path.read_text(encoding="utf-8"))
+        return list(data) if isinstance(data, list) else []
+    except (json.JSONDecodeError, OSError):
+        return []
+
+
+def known_video_ids(history_path: Path, downloads_dir: Path | None = None) -> set[str]:
+    """Return all video IDs from history log and existing MP4 filenames."""
+    ids = {str(item.get("video_id")) for item in load_download_history(history_path) if item.get("video_id")}
+    if downloads_dir and downloads_dir.is_dir():
+        for mp4 in downloads_dir.glob("*.mp4"):
+            prefix = mp4.name.split("_", 1)[0]
+            if prefix:
+                ids.add(prefix)
+    return ids
+
+
+def record_downloaded_video(
+    history_path: Path,
+    video_id: str,
+    url: str,
+    filename: str,
+) -> list[dict[str, Any]]:
+    """Log a downloaded clip to prevent duplicate downloads in future runs."""
+    items = load_download_history(history_path)
+    if any(i.get("video_id") == video_id for i in items):
+        return items
+    items.insert(
+        0,
+        {
+            "video_id": video_id,
+            "url": url,
+            "filename": filename,
+            "downloaded_at": dt.datetime.now().isoformat(timespec="minutes"),
+        },
+    )
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    history_path.write_text(json.dumps(items[:500], indent=2), encoding="utf-8")
+    return items
 
 
 @dataclass
@@ -133,80 +213,235 @@ def format_timestamp(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+def load_youtube_api_key(base_dir: Path = BASE_DIR) -> str:
+    """Load YOUTUBE_API_KEY from environment or .env."""
+    val = os.environ.get("YOUTUBE_API_KEY", "").strip()
+    if val:
+        return val
+    dotenv = base_dir / ".env"
+    if dotenv.is_file():
+        try:
+            for raw in dotenv.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == "YOUTUBE_API_KEY":
+                    return v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+    return ""
+
+
+def parse_iso8601_duration(iso_str: str) -> int:
+    """Convert YouTube ISO-8601 duration (e.g. PT1M15S) to total seconds."""
+    m = ISO_DUR_RE.match((iso_str or "").strip())
+    if not m:
+        return 0
+    hrs, mins, secs = (int(x or 0) for x in m.groups())
+    return hrs * 3600 + mins * 60 + secs
+
+
+def _yt_api_get(endpoint: str, params: dict[str, Any], api_key: str) -> dict[str, Any]:
+    """Perform a GET request against YouTube Data API v3."""
+    query = urllib.parse.urlencode({**params, "key": api_key})
+    req = urllib.request.Request(f"{YOUTUBE_API_BASE}/{endpoint}?{query}", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"YouTube API error ({exc.code}): {detail[:200]}") from exc
+
+
+def _hydrate_youtube_videos(
+    video_ids: list[str],
+    api_key: str,
+    max_duration: int,
+    limit: int,
+    min_duration: int = 10,
+) -> list[dict[str, Any]]:
+    """Fetch full snippet, duration, tags, and view_count for video IDs via YouTube Data API."""
+    if not video_ids:
+        return []
+    data = _yt_api_get(
+        "videos",
+        {"part": "snippet,contentDetails,statistics", "id": ",".join(video_ids[:50])},
+        api_key,
+    )
+    results: list[dict[str, Any]] = []
+    for item in data.get("items") or []:
+        vid = item.get("id")
+        snippet = item.get("snippet") or {}
+        details = item.get("contentDetails") or {}
+        stats = item.get("statistics") or {}
+        duration = parse_iso8601_duration(details.get("duration") or "")
+        if not vid or duration < min_duration or duration > max_duration:
+            continue
+        thumbs = snippet.get("thumbnails") or {}
+        thumb_url = (
+            (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url")
+            or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        )
+        results.append(
+            {
+                "id": vid,
+                "url": f"https://www.youtube.com/shorts/{vid}",
+                "title": snippet.get("title") or "Untitled",
+                "description": (snippet.get("description") or "")[:500],
+                "tags": list(snippet.get("tags") or []),
+                "channel": snippet.get("channelTitle") or "Unknown",
+                "duration": duration,
+                "duration_string": format_timestamp(duration),
+                "view_count": int(stats.get("viewCount") or 0),
+                "thumbnail": thumb_url,
+            }
+        )
+    results.sort(key=lambda r: r.get("view_count") or 0, reverse=True)
+    return results[:limit]
+
+
 def search_viral_clips(
     query: str,
     category: str = "all",
     max_results: int = 12,
     max_duration: int = 90,
+    min_duration: int = 10,
+    order: str = "viewCount",
 ) -> list[dict[str, Any]]:
-    """Search YouTube Shorts clipped from streamers/podcasts and rank by view count."""
+    """Search YouTube Shorts strictly via YouTube Data API v3 and rank by view count."""
     cleaned_query = query.strip()
     if not cleaned_query:
         raise ValueError("Search query cannot be empty.")
 
+    api_key = load_youtube_api_key()
+    if not api_key:
+        raise ValueError("YOUTUBE_API_KEY is missing in .env.")
+
     limit = max(1, min(int(max_results), 25))
     dur_cap = max(15, min(int(max_duration), 180))
-    # Fetch extra candidates because flat search includes longer videos we filter out.
-    fetch_count = min(50, max(limit * 3, 24))
 
     if category == "streamers":
-        suffix = " stream clip #shorts"
+        suffix = " stream"
     elif category == "podcasts":
-        suffix = " podcast clip #shorts"
+        suffix = " podcast"
     else:
-        suffix = " clip #shorts"
+        suffix = ""
 
-    search_spec = f"ytsearch{fetch_count}:{cleaned_query}{suffix}"
-    cmd = [
-        "yt-dlp",
-        "--dump-json",
-        "--flat-playlist",
-        "--no-warnings",
-        "--no-update",
-        search_spec,
+    log_event(f"YouTube Data API search ({order}): '{cleaned_query}{suffix}'")
+    search_data = _yt_api_get(
+        "search",
+        {
+            "part": "id",
+            "type": "video",
+            "videoDuration": "short",
+            "order": order,
+            "maxResults": min(35, limit * 2),
+            "q": f"{cleaned_query}{suffix}",
+        },
+        api_key,
+    )
+    ids = [
+        (it.get("id") or {}).get("videoId")
+        for it in (search_data.get("items") or [])
+        if (it.get("id") or {}).get("videoId")
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=45)
-    if proc.returncode != 0 and not proc.stdout.strip():
-        raise RuntimeError(proc.stderr.strip() or "yt-dlp search failed.")
+    return _hydrate_youtube_videos(ids, api_key, dur_cap, limit, min_duration=min_duration)
 
-    results: list[dict[str, Any]] = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
 
-        video_id = item.get("id")
-        if not video_id:
-            continue
-        duration = float(item.get("duration") or 0)
-        # Keep only Short-length clips; exclude full VODs/podcasts and live/zero-duration items.
-        if duration <= 0 or duration > dur_cap:
-            continue
+def _escape_drawtext(text: str) -> str:
+    """Sanitize and wrap hook text for ffmpeg drawtext without breaking filter_complex quotes."""
+    ascii_clean = text.encode("ascii", "ignore").decode("ascii").strip()
+    if not ascii_clean:
+        return ""
+    wrapped = textwrap.fill(ascii_clean, width=30)
+    lines = wrapped.splitlines()[:2]
+    joined = "\n".join(lines)
+    return (
+        joined.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "")
+        .replace("%", "\\%")
+    )
 
-        thumbs = item.get("thumbnails") or []
-        thumb_url = thumbs[-1]["url"] if thumbs else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-        views = item.get("view_count") or 0
 
-        results.append(
-            {
-                "id": video_id,
-                "url": f"https://www.youtube.com/shorts/{video_id}",
-                "title": item.get("title") or "Untitled",
-                "description": (item.get("description") or "")[:300],
-                "channel": item.get("channel") or item.get("uploader") or "Unknown",
-                "duration": duration,
-                "duration_string": item.get("duration_string") or format_timestamp(duration),
-                "view_count": views,
-                "thumbnail": thumb_url,
-            }
+def build_tiktok_transform_command(
+    input_path: Path,
+    output_path: Path,
+    hook_text: str = "",
+    duration_sec: float = 30.0,
+) -> list[str]:
+    """Build a non-destructive ffmpeg command with framing, progress bar, and audio EQ."""
+    draw_part = ""
+    escaped = _escape_drawtext(hook_text)
+    if escaped:
+        font_opt = ""
+        for font_candidate in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"):
+            if Path(font_candidate).is_file():
+                font_opt = f"fontfile='{font_candidate.replace(':', '\\:')}'\\:"
+                break
+        draw_part = (
+            f",drawtext={font_opt}text='{escaped}':fontcolor=white:fontsize=36:"
+            "x=(w-text_w)/2:y=55:box=1:boxcolor=black@0.72:boxborderw=14"
         )
 
-    results.sort(key=lambda r: r.get("view_count") or 0, reverse=True)
-    return results[:limit]
+    eff_dur = max(3.0, round((float(duration_sec or 30.0) - 0.8) / 1.05, 2))
+    filter_complex = (
+        "[0:v]split=2[bg][fg];"
+        "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "boxblur=25:5,eq=brightness=-0.12,setpts=PTS/1.05[bgb];"
+        "[fg]scale=940:1620:force_original_aspect_ratio=decrease:flags=lanczos,"
+        "eq=contrast=1.05:saturation=1.08:brightness=0.02,setpts=PTS/1.05[fgc];"
+        f"[bgb][fgc]overlay=(W-w)/2:(H-h)/2:shortest=1{draw_part}[base];"
+        "color=c=0xccff00@0.9:s=1080x8[bar];"
+        f"[base][bar]overlay=x='-W+min(W,W*t/{eff_dur})':y=H-8:shortest=1[v]"
+    )
+
+    return [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        "0.8",
+        "-i",
+        str(input_path),
+        "-map_metadata",
+        "-1",
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[v]",
+        "-map",
+        "0:a?",
+        "-af",
+        "asetrate=44100*1.03,aresample=44100,atempo=1.02,equalizer=f=300:width_type=h:width=200:g=2,equalizer=f=3000:width_type=h:width=1000:g=-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "23",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+
+
+def transform_video_for_tiktok(
+    input_path: Path,
+    hook_text: str = "",
+    duration_sec: float = 30.0,
+) -> Path:
+    """Create a separate _edited.mp4 copy so the original downloaded video stays untouched."""
+    output_path = input_path.with_name(f"{input_path.stem}_edited.mp4")
+    log_event(f"Creating TikTok-ready copy '{output_path.name}' (original kept untouched)...")
+    cmd = build_tiktok_transform_command(input_path, output_path, hook_text=hook_text, duration_sec=duration_sec)
+    if run_logged_subprocess(cmd, timeout=300) != 0 or not output_path.is_file():
+        raise RuntimeError(f"ffmpeg transform failed for {input_path.name}")
+    return output_path
 
 
 def normalize_shorts_channel_url(url: str) -> str:
@@ -223,59 +458,146 @@ def fetch_channel_shorts(
     channel_url: str,
     max_results: int = 12,
     max_duration: int = 120,
+    min_duration: int = 10,
 ) -> list[dict[str, Any]]:
-    """Fetch recent Shorts from a YouTube channel's /shorts tab, sorted by views."""
+    """Fetch recent Shorts from a YouTube channel strictly via YouTube Data API v3."""
     target_url = normalize_shorts_channel_url(channel_url)
+    api_key = load_youtube_api_key()
+    if not api_key:
+        raise ValueError("YOUTUBE_API_KEY is missing in .env.")
+
     limit = max(1, min(int(max_results), 30))
     dur_cap = max(15, min(int(max_duration), 180))
 
-    cmd = [
-        "yt-dlp",
-        "--dump-json",
-        "--flat-playlist",
-        "--playlist-end",
-        str(limit * 2),
-        "--no-warnings",
-        "--no-update",
-        target_url,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=45)
-    if proc.returncode != 0 and not proc.stdout.strip():
-        raise RuntimeError(proc.stderr.strip() or f"Failed to fetch Shorts from {target_url}")
+    parsed = urlparse(target_url)
+    parts = [p for p in parsed.path.split("/") if p]
+    ch_params: dict[str, Any] = {"part": "contentDetails"}
+    if parts and parts[0].startswith("@"):
+        ch_params["forHandle"] = parts[0].lstrip("@")
+    elif len(parts) >= 2 and parts[0] == "channel":
+        ch_params["id"] = parts[1]
+    else:
+        raise ValueError(f"Unsupported YouTube channel URL: {channel_url}")
 
-    results: list[dict[str, Any]] = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        video_id = item.get("id")
-        if not video_id:
-            continue
-        duration = float(item.get("duration") or 0)
-        if duration < 0 or (duration > 0 and duration > dur_cap):
-            continue
-        thumbs = item.get("thumbnails") or []
-        thumb_url = thumbs[-1]["url"] if thumbs else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-        results.append(
-            {
-                "id": video_id,
-                "url": f"https://www.youtube.com/shorts/{video_id}",
-                "title": item.get("title") or "Untitled",
-                "description": (item.get("description") or "")[:300],
-                "channel": item.get("channel") or item.get("uploader") or target_url.split("/")[-2],
-                "duration": duration,
-                "duration_string": item.get("duration_string") or (format_timestamp(duration) if duration else "Short"),
-                "view_count": item.get("view_count") or 0,
-                "thumbnail": thumb_url,
-            }
+    log_event(f"YouTube Data API channel fetch: {target_url}")
+    ch_data = _yt_api_get("channels", ch_params, api_key)
+    ch_items = ch_data.get("items") or []
+    uploads_id = (
+        (ch_items[0].get("contentDetails") or {})
+        .get("relatedPlaylists", {})
+        .get("uploads")
+        if ch_items
+        else None
+    )
+    if not uploads_id:
+        raise RuntimeError(f"Could not find uploads playlist for channel: {channel_url}")
+
+    pl_data = _yt_api_get(
+        "playlistItems",
+        {"part": "contentDetails", "playlistId": uploads_id, "maxResults": 50},
+        api_key,
+    )
+    ids = [
+        (it.get("contentDetails") or {}).get("videoId")
+        for it in (pl_data.get("items") or [])
+        if (it.get("contentDetails") or {}).get("videoId")
+    ]
+    return _hydrate_youtube_videos(ids, api_key, dur_cap, limit, min_duration=min_duration)
+
+
+def _escape_drawtext(text: str) -> str:
+    """Sanitize and wrap hook text for ffmpeg drawtext without breaking filter_complex quotes."""
+    ascii_clean = text.encode("ascii", "ignore").decode("ascii").strip()
+    if not ascii_clean:
+        return ""
+    wrapped = textwrap.fill(ascii_clean, width=30)
+    lines = wrapped.splitlines()[:2]
+    joined = "\n".join(lines)
+    return (
+        joined.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "")
+        .replace("%", "\\%")
+    )
+
+
+def build_tiktok_transform_command(
+    input_path: Path,
+    output_path: Path,
+    hook_text: str = "",
+    duration_sec: float = 30.0,
+) -> list[str]:
+    """Build a non-destructive ffmpeg command with framing, progress bar, and audio EQ."""
+    draw_part = ""
+    escaped = _escape_drawtext(hook_text)
+    if escaped:
+        font_opt = ""
+        for font_candidate in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"):
+            if Path(font_candidate).is_file():
+                font_opt = f"fontfile='{font_candidate.replace(':', '\\:')}'\\:"
+                break
+        draw_part = (
+            f",drawtext={font_opt}text='{escaped}':fontcolor=white:fontsize=36:"
+            "x=(w-text_w)/2:y=55:box=1:boxcolor=black@0.72:boxborderw=14"
         )
 
-    results.sort(key=lambda r: r.get("view_count") or 0, reverse=True)
-    return results[:limit]
+    eff_dur = max(3.0, round((float(duration_sec or 30.0) - 0.8) / 1.05, 2))
+    filter_complex = (
+        "[0:v]split=2[bg][fg];"
+        "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "boxblur=25:5,eq=brightness=-0.12,setpts=PTS/1.05[bgb];"
+        "[fg]scale=940:1620:force_original_aspect_ratio=decrease:flags=lanczos,"
+        "eq=contrast=1.05:saturation=1.08:brightness=0.02,setpts=PTS/1.05[fgc];"
+        f"[bgb][fgc]overlay=(W-w)/2:(H-h)/2:shortest=1{draw_part}[base];"
+        "color=c=0xccff00@0.9:s=1080x8[bar];"
+        f"[base][bar]overlay=x='-W+min(W,W*t/{eff_dur})':y=H-8:shortest=1[v]"
+    )
+
+    return [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        "0.8",
+        "-i",
+        str(input_path),
+        "-map_metadata",
+        "-1",
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[v]",
+        "-map",
+        "0:a?",
+        "-af",
+        "asetrate=44100*1.03,aresample=44100,atempo=1.02,equalizer=f=300:width_type=h:width=200:g=2,equalizer=f=3000:width_type=h:width=1000:g=-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "23",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+
+
+def transform_video_for_tiktok(
+    input_path: Path,
+    hook_text: str = "",
+    duration_sec: float = 30.0,
+) -> Path:
+    """Create a separate _edited.mp4 copy so the original downloaded video stays untouched."""
+    output_path = input_path.with_name(f"{input_path.stem}_edited.mp4")
+    log_event(f"Creating TikTok-ready copy '{output_path.name}' (original kept untouched)...")
+    cmd = build_tiktok_transform_command(input_path, output_path, hook_text=hook_text, duration_sec=duration_sec)
+    if run_logged_subprocess(cmd, timeout=300) != 0 or not output_path.is_file():
+        raise RuntimeError(f"ffmpeg transform failed for {input_path.name}")
+    return output_path
 
 
 def extract_viral_moments(
@@ -313,7 +635,7 @@ def extract_viral_moments(
                     "source": "heatmap",
                 }
             )
-            if len(selected) >= top_k:
+            if top_k > 0 and len(selected) >= top_k:
                 break
 
         selected.sort(key=lambda s: s["start"])
@@ -334,7 +656,8 @@ def extract_viral_moments(
             }
         ]
 
-    count = min(top_k, max(1, int(duration // clip_seconds)))
+    max_possible = max(1, int(duration // clip_seconds))
+    count = max_possible if top_k <= 0 else min(top_k, max_possible)
     step = (duration - clip_seconds) / max(1, count - 1) if count > 1 else 0
     moments = []
     for i in range(count):
@@ -392,11 +715,26 @@ def build_download_command(
     end_sec: float | None = None,
 ) -> list[str]:
     """Construct the yt-dlp CLI command for downloading a full clip or time section."""
+    is_section = start_sec is not None and end_sec is not None
+    if is_section and (end_sec <= start_sec or start_sec < 0):
+        raise ValueError("end_sec must be greater than start_sec (>= 0).")
+
+    # VOD section cuts prefer 720p HLS (4x smaller than 1080p DASH, avoids ffmpeg HTTP throttling).
+    fmt = (
+        "bestvideo[height<=720][vcodec^=avc1][protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
+        "bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+        "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best"
+        if is_section
+        else "bestvideo[height<=1080][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+        "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best"
+    )
     cmd = [
         "yt-dlp",
+        "-4",
         "--no-playlist",
         "--no-warnings",
         "--no-update",
+        "--no-continue",
         "--newline",
         "--socket-timeout",
         "15",
@@ -405,16 +743,25 @@ def build_download_command(
         "--fragment-retries",
         "3",
         "-f",
-        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        fmt,
         "--merge-output-format",
         "mp4",
         "-o",
         output_template,
     ]
-    if start_sec is not None and end_sec is not None:
-        if end_sec <= start_sec or start_sec < 0:
-            raise ValueError("end_sec must be greater than start_sec (>= 0).")
-        cmd.extend(["--download-sections", f"*{start_sec}-{end_sec}", "--force-keyframes-at-cuts"])
+    if shutil.which("node"):
+        cmd.extend(["--js-runtimes", "node", "--remote-components", "ejs:github"])
+    if is_section:
+        # Stream-copy the section fast with HTTP reconnect/timeout so stalled TCP segments recover.
+        cmd.extend(
+            [
+                "--no-check-formats",
+                "--downloader-args",
+                "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -rw_timeout 15000000",
+                "--download-sections",
+                f"*{start_sec}-{end_sec}",
+            ]
+        )
     cmd.append(url)
     return cmd
 
@@ -525,6 +872,12 @@ class JobManager:
                 raw_path = vert_path
 
             self._update_job(job_id, status="done", filename=raw_path.name)
+            record_downloaded_video(
+                self.output_dir / "downloaded_history.json",
+                extract_video_id(url),
+                url,
+                raw_path.name,
+            )
         except Exception as exc:  # noqa: BLE001 - capture background failure for UI reporting
             self._update_job(job_id, status="error", error=str(exc))
 

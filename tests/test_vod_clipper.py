@@ -1,0 +1,141 @@
+"""Unit tests for vod_clipper heatmap cutting and word-by-word ASS captioning."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from vod_clipper import (
+    build_vod_clip_command,
+    build_word_by_word_ass,
+    extract_word_timings_from_json3,
+    generate_clip_metadata_from_transcript,
+)
+
+
+class TestVodClipper(unittest.TestCase):
+    def test_extract_word_timings_and_generate_ass(self) -> None:
+        sample = {
+            "events": [
+                {
+                    "tStartMs": 5000,
+                    "segs": [{"utf8": "outside"}],
+                },
+                {
+                    "tStartMs": 10000,
+                    "segs": [
+                        {"utf8": "Speed", "tOffsetMs": 0},
+                        {"utf8": " did", "tOffsetMs": 300},
+                        {"utf8": " not", "tOffsetMs": 600},
+                        {"utf8": " expect", "tOffsetMs": 900},
+                        {"utf8": " this", "tOffsetMs": 1300},
+                    ],
+                },
+                {
+                    "tStartMs": 60000,
+                    "segs": [{"utf8": "too_late"}],
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            j3 = tmp_dir / "subs.json3"
+            j3.write_text(json.dumps(sample), encoding="utf-8")
+
+            words = extract_word_timings_from_json3(j3, start_sec=10.0, end_sec=40.0)
+            self.assertEqual([w[0] for w in words], ["Speed", "did", "not", "expect", "this"])
+            self.assertAlmostEqual(words[0][1], 0.0)
+            self.assertAlmostEqual(words[1][1], 0.3)
+
+            ass_path = build_word_by_word_ass(words, tmp_dir / "out.ass", words_per_chunk=3)
+            self.assertIsNotNone(ass_path)
+            content = ass_path.read_text(encoding="utf-8")
+            self.assertIn("[V4+ Styles]", content)
+            self.assertIn(r"{\c&H00FFCC&\fscx108\fscy108}SPEED{\c&H00FFFFFF&\fscx100\fscy100}", content)
+            self.assertIn(r"{\an2\pos(540,1540)}", content)
+            self.assertIn("Dialogue: 0,0:00:00.00,", content)
+
+    def test_deduplicates_styled_json3_and_prevents_overlap(self) -> None:
+        sample = {
+            "events": [
+                {
+                    "tStartMs": 15834,
+                    "dDurationMs": 1667,
+                    "segs": [
+                        {"utf8": "\u200b", "pPenId": 1},
+                        {"utf8": "\u200b \u200baround ", "pPenId": 3, "tOffsetMs": 962},
+                        {"utf8": "the ", "pPenId": 3, "tOffsetMs": 1220},
+                        {"utf8": "world--", "pPenId": 3, "tOffsetMs": 1370},
+                        {"utf8": "\u200b \u200b", "pPenId": 3, "tOffsetMs": 1371},
+                    ],
+                },
+                {
+                    "tStartMs": 15834,
+                    "dDurationMs": 1667,
+                    "segs": [
+                        {"utf8": "\u200b", "pPenId": 1},
+                        {"utf8": "\u200b \u200baround ", "pPenId": 4, "tOffsetMs": 962},
+                        {"utf8": "the ", "pPenId": 4, "tOffsetMs": 1220},
+                        {"utf8": "world--", "pPenId": 4, "tOffsetMs": 1370},
+                    ],
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            j3 = Path(tmp) / "mrbeast.json3"
+            j3.write_text(json.dumps(sample), encoding="utf-8")
+            words = extract_word_timings_from_json3(j3, start_sec=5.0, end_sec=30.0)
+            self.assertEqual([w[0] for w in words], ["around", "the", "world--"])
+            for prev, cur in zip(words, words[1:]):
+                self.assertLessEqual(prev[2], cur[1])
+
+    def test_generate_clip_metadata_from_transcript(self) -> None:
+        words = [
+            ("We", 0.0, 0.2),
+            ("drove", 0.2, 0.5),
+            ("all", 0.5, 0.7),
+            ("day.", 0.7, 1.0),
+            ("The", 1.1, 1.3),
+            ("police", 1.3, 1.7),
+            ("just", 1.7, 2.0),
+            ("pulled", 2.0, 2.3),
+            ("over", 2.3, 2.6),
+            ("our", 2.6, 2.9),
+            ("$500,000", 2.9, 3.4),
+            ("Lamborghini!", 3.4, 4.0),
+        ]
+        hook, desc, tags = generate_clip_metadata_from_transcript(
+            words,
+            vod_title="Drive Around Earth In Lamborghini, Keep It!",
+            channel="MrBeast",
+        )
+        self.assertIn("police", hook.lower())
+        self.assertIn("MrBeast", desc)
+        self.assertIn("#mrbeast", tags)
+        self.assertIn("#lamborghini", tags)
+        self.assertNotIn("#streamer", tags)
+
+    def test_build_vod_clip_command_face_track_captions_and_edits(self) -> None:
+        cmd = build_vod_clip_command(
+            Path("tmp/raw.mp4"),
+            Path("downloads/clip.mp4"),
+            ass_path=Path("tmp/captions.ass"),
+            crop_9x16=True,
+            hook_text="Wait for the ending",
+            duration_sec=45.0,
+            face_crop=(607, 1080, "between(t,0.0,20.0)*420"),
+        )
+        self.assertIn("-map_metadata", cmd)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("crop=607:1080:x='between(t,0.0,20.0)*420'", fc)
+        self.assertIn("scale=1080:1920", fc)
+        self.assertIn("x=(w-text_w)/2", fc)
+        self.assertIn("ass='", fc)
+        self.assertIn("drawtext=", fc)
+        self.assertIn("color=c=0xccff00@0.9:s=1080x8", fc)
+        af = cmd[cmd.index("-af") + 1]
+        self.assertIn("equalizer=", af)
+
+
+if __name__ == "__main__":
+    unittest.main()

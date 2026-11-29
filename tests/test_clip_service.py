@@ -11,6 +11,7 @@ from clip_service import (
     extract_viral_moments,
     fetch_channel_shorts,
     normalize_shorts_channel_url,
+    parse_iso8601_duration,
     resolve_download_path,
     search_viral_clips,
     validate_clip_url,
@@ -69,30 +70,73 @@ class TestClipService(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_download_command("https://youtu.be/abc", "out.mp4", start_sec=50, end_sec=10)
 
-    @patch("clip_service.subprocess.run")
-    def test_search_viral_clips_filters_shorts_and_sorts_by_views(self, mock_run: MagicMock) -> None:
-        line1 = json.dumps({"id": "a", "title": "Low Short", "view_count": 100, "duration": 30})
-        line2 = json.dumps({"id": "b", "title": "Viral Short", "view_count": 500000, "duration": 45})
-        line3 = json.dumps({"id": "c", "title": "Full VOD", "view_count": 9000000, "duration": 3600})
-        mock_run.return_value = MagicMock(returncode=0, stdout=f"{line1}\n{line2}\n{line3}\n", stderr="")
+    @patch("clip_service.load_youtube_api_key", return_value="")
+    def test_requires_youtube_api_key_for_search_and_channel(self, _mock_key: MagicMock) -> None:
+        with self.assertRaises(ValueError):
+            search_viral_clips("kai cenat")
+        with self.assertRaises(ValueError):
+            fetch_channel_shorts("https://www.youtube.com/@ShxtsnGigsReacts")
 
-        results = search_viral_clips("kai cenat", category="streamers", max_results=5, max_duration=90)
-        self.assertEqual([r["id"] for r in results], ["b", "a"])
-        self.assertEqual(results[0]["url"], "https://www.youtube.com/shorts/b")
-
-    @patch("clip_service.subprocess.run")
-    def test_fetch_channel_shorts_normalizes_url_and_sorts(self, mock_run: MagicMock) -> None:
+    @patch("clip_service.load_youtube_api_key", return_value="fake-yt-key")
+    @patch("clip_service._yt_api_get")
+    def test_fetch_channel_shorts_via_youtube_api(self, mock_api: MagicMock, _mock_key: MagicMock) -> None:
         self.assertEqual(
             normalize_shorts_channel_url("https://www.youtube.com/@ShxtsnGigsReacts"),
             "https://www.youtube.com/@ShxtsnGigsReacts/shorts",
         )
-        s1 = json.dumps({"id": "s1", "title": "Funny Clip", "description": "Wild moment", "view_count": 2000, "duration": 35})
-        s2 = json.dumps({"id": "s2", "title": "Viral Clip", "description": "Crazy reaction", "view_count": 90000, "duration": 28})
-        mock_run.return_value = MagicMock(returncode=0, stdout=f"{s1}\n{s2}\n", stderr="")
-
+        mock_api.side_effect = [
+            {"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "UU123"}}}]},
+            {"items": [{"contentDetails": {"videoId": "s1"}}, {"contentDetails": {"videoId": "s2"}}]},
+            {
+                "items": [
+                    {
+                        "id": "s1",
+                        "snippet": {"title": "Funny Clip", "description": "Wild moment", "channelTitle": "ShxtsnGigs"},
+                        "contentDetails": {"duration": "PT35S"},
+                        "statistics": {"viewCount": "2000"},
+                    },
+                    {
+                        "id": "s2",
+                        "snippet": {"title": "Viral Clip", "description": "Crazy reaction", "channelTitle": "ShxtsnGigs"},
+                        "contentDetails": {"duration": "PT28S"},
+                        "statistics": {"viewCount": "90000"},
+                    },
+                ]
+            },
+        ]
         results = fetch_channel_shorts("https://www.youtube.com/@ShxtsnGigsReacts", max_results=5)
         self.assertEqual([r["id"] for r in results], ["s2", "s1"])
         self.assertEqual(results[0]["description"], "Crazy reaction")
+
+    @patch("clip_service.load_youtube_api_key", return_value="fake-yt-key")
+    @patch("clip_service._yt_api_get")
+    def test_youtube_data_api_search_and_duration_parsing(self, mock_api: MagicMock, _mock_key: MagicMock) -> None:
+        self.assertEqual(parse_iso8601_duration("PT45S"), 45)
+        self.assertEqual(parse_iso8601_duration("PT1M12S"), 72)
+        mock_api.side_effect = [
+            {"items": [{"id": {"videoId": "vid1"}}, {"id": {"videoId": "vid2"}}]},
+            {
+                "items": [
+                    {
+                        "id": "vid1",
+                        "snippet": {"title": "Short 1", "description": "Great clip #viral", "tags": ["speed"], "channelTitle": "Clips"},
+                        "contentDetails": {"duration": "PT38S"},
+                        "statistics": {"viewCount": "250000"},
+                    },
+                    {
+                        "id": "vid2",
+                        "snippet": {"title": "Too Long", "description": "Full stream", "channelTitle": "VODs"},
+                        "contentDetails": {"duration": "PT15M"},
+                        "statistics": {"viewCount": "999999"},
+                    },
+                ]
+            },
+        ]
+        results = search_viral_clips("ishowspeed", max_results=5, max_duration=90)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "vid1")
+        self.assertEqual(results[0]["tags"], ["speed"])
+        self.assertEqual(results[0]["view_count"], 250000)
 
 
 if __name__ == "__main__":
