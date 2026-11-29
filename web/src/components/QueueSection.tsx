@@ -11,7 +11,7 @@ interface QueueSectionProps {
   onJumpToOverview: () => void;
 }
 
-/** Google Calendar & List view for scheduled TikTok posts with a 9:16 preview/edit modal. */
+/** Calendar and list views for upcoming TikTok posts with a 9:16 preview and edit modal. */
 export function QueueSection({
   queue,
   onRefresh,
@@ -66,7 +66,7 @@ export function QueueSection({
 
   const handleUploadNow = async (q: QueueItem) => {
     onJumpToOverview();
-    onStatus(`Uploading ${q.filename} immediately...`);
+    onStatus(`Posting ${q.filename} now...`);
     try {
       await apiJson(`/api/queue/${encodeURIComponent(q.clip_id)}/upload-now`, {
         method: "POST",
@@ -81,7 +81,7 @@ export function QueueSection({
   const handleDelete = async (q: QueueItem) => {
     try {
       await apiJson(`/api/queue/${encodeURIComponent(q.clip_id)}`, { method: "DELETE" });
-      onStatus(`Deleted scheduled clip ${q.filename}.`);
+      onStatus(`Removed ${q.filename} from queue.`);
       onRefresh();
     } catch (err) {
       onStatus((err as Error).message, true);
@@ -101,7 +101,7 @@ export function QueueSection({
         }),
       });
       setEditing(null);
-      onStatus("Saved updated title, hashtags & schedule.");
+      onStatus("Saved changes.");
       onRefresh();
     } catch (err) {
       onStatus((err as Error).message, true);
@@ -115,16 +115,16 @@ export function QueueSection({
     <div className="hud-panel">
       <div className="panel-head">
         <div>
-          <span className="mono-kicker">CALENDAR // UPCOMING POSTS</span>
-          <h3>Scheduled TikTok Queue</h3>
+          <h3>Upcoming posts</h3>
+          <p className="panel-sub">Click any clip to preview the video and edit its caption or time.</p>
         </div>
         <div className="card-actions" style={{ marginTop: 0 }}>
           <select
-            aria-label="Filter by streamer"
+            aria-label="Filter by creator"
             value={streamerFilter}
             onChange={(e) => setStreamerFilter(e.target.value)}
           >
-            <option value="all">All Streamers</option>
+            <option value="all">All creators</option>
             {channels.map((ch) => (
               <option key={ch} value={ch}>
                 {ch}
@@ -136,14 +136,14 @@ export function QueueSection({
             className="btn-outline btn-sm"
             onClick={() => setViewMode(viewMode === "calendar" ? "list" : "calendar")}
           >
-            {viewMode === "calendar" ? "List View" : "Calendar View"}
+            {viewMode === "calendar" ? "List view" : "Calendar view"}
           </button>
         </div>
       </div>
 
       {viewMode === "calendar" ? (
         groupedByDate.length === 0 ? (
-          <p className="muted">No scheduled clips match this filter.</p>
+          <p className="muted">No clips scheduled yet. Cut a VOD or start the pipeline to fill your week.</p>
         ) : (
           <div className="calendar-grid">
             {groupedByDate.map(([dateKey, items]) => (
@@ -151,9 +151,9 @@ export function QueueSection({
                 <div className="cal-day-head">
                   <span className="cal-day-title">
                     {formatDayHeading(dateKey)}
-                    {dateKey === todayIso ? " • TODAY" : ""}
+                    {dateKey === todayIso ? " (Today)" : ""}
                   </span>
-                  <span className="mono-meta">{items.length} clip(s)</span>
+                  <span className="meta-text">{items.length} clips</span>
                 </div>
                 <div className="cal-events">
                   {items.map((q) => {
@@ -167,22 +167,22 @@ export function QueueSection({
                       >
                         <div className="cal-event-top">
                           <span className="cal-time">{(q.scheduled_at || "").slice(11, 16) || "--:--"}</span>
-                          <span className="cal-streamer" title={q.channel || "Streamer"}>
-                            {q.channel || "Streamer"}
+                          <span className="cal-streamer" title={q.channel || "Creator"}>
+                            {q.channel || "Creator"}
                           </span>
                         </div>
                         <div className="cal-desc">{q.description || q.filename}</div>
-                        <div className="mono-meta">{(q.hashtags || []).slice(0, 4).join(" ")}</div>
+                        <div className="meta-text">{(q.hashtags || []).slice(0, 4).join(" ")}</div>
                         <div className="card-actions" style={{ paddingTop: "0.2rem" }}>
                           <button
                             type="button"
-                            className="btn-lime btn-sm"
+                            className="btn-primary btn-sm"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleUploadNow(q);
                             }}
                           >
-                            Upload Now
+                            Post now
                           </button>
                           <button
                             type="button"
@@ -192,7 +192,7 @@ export function QueueSection({
                               handleDelete(q);
                             }}
                           >
-                            Delete
+                            Remove
                           </button>
                         </div>
                       </article>
@@ -206,7 +206,7 @@ export function QueueSection({
       ) : (
         <div className="queue-list">
           {filtered.length === 0 ? (
-            <p className="muted">No scheduled clips yet. Click &quot;▶ Start Pipeline&quot; in the top bar.</p>
+            <p className="muted">No clips scheduled yet.</p>
           ) : (
             filtered.map((q) => (
               <div
@@ -216,24 +216,22 @@ export function QueueSection({
                 onClick={() => openModal(q)}
               >
                 <div>
-                  <span className="mono-kicker">
-                    {(q.channel || "STREAMER").toUpperCase()} // {(q.status || "SCHEDULED").toUpperCase()} //{" "}
-                    {q.scheduled_at}
+                  <span className="mono-time">
+                    {q.scheduled_at} — {q.channel || "Creator"}
                   </span>
-                  <div style={{ marginTop: "0.2rem" }}>{q.description || q.filename}</div>
-                  <div className="mono-meta">{(q.hashtags || []).join(" ")}</div>
-                  <div className="mono-meta">{q.filename}</div>
+                  <div style={{ marginTop: "0.2rem", fontWeight: 600 }}>{q.description || q.filename}</div>
+                  <div className="meta-text">{(q.hashtags || []).join(" ")}</div>
                 </div>
                 <div className="card-actions" style={{ marginTop: 0, alignItems: "center" }}>
                   <button
                     type="button"
-                    className="btn-lime btn-sm"
+                    className="btn-primary btn-sm"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleUploadNow(q);
                     }}
                   >
-                    Upload Now
+                    Post now
                   </button>
                   <button
                     type="button"
@@ -243,7 +241,7 @@ export function QueueSection({
                       handleDelete(q);
                     }}
                   >
-                    Delete
+                    Remove
                   </button>
                 </div>
               </div>
@@ -261,13 +259,11 @@ export function QueueSection({
             if (e.target === e.currentTarget) setEditing(null);
           }}
         >
-          <div className="modal-card queue-modal-card hud-panel">
+          <div className="modal-card queue-modal-card">
             <div className="panel-head">
               <div>
-                <span className="mono-kicker">
-                  {(editing.channel || "STREAMER").toUpperCase()} // {(editing.status || "SCHEDULED").toUpperCase()}
-                </span>
-                <h3>Edit Scheduled Video</h3>
+                <h3>Edit scheduled clip</h3>
+                <p className="panel-sub">{editing.channel || "Creator"}</p>
               </div>
               <button type="button" className="btn-icon" aria-label="Close" onClick={() => setEditing(null)}>
                 ✕
@@ -287,17 +283,17 @@ export function QueueSection({
               </div>
               <form className="control-form" onSubmit={handleSaveEdit}>
                 <label className="field-stack">
-                  <span className="mono-kicker">TITLE / TIKTOK CAPTION</span>
+                  <span className="field-label">Caption</span>
                   <textarea
                     rows={3}
                     maxLength={300}
                     value={descVal}
                     onChange={(e) => setDescVal(e.target.value)}
-                    placeholder="Enter video title or caption..."
+                    placeholder="Write a caption for TikTok..."
                   />
                 </label>
                 <label className="field-stack">
-                  <span className="mono-kicker">HASHTAGS (SPACE-SEPARATED)</span>
+                  <span className="field-label">Hashtags</span>
                   <input
                     type="text"
                     value={tagsVal}
@@ -306,22 +302,22 @@ export function QueueSection({
                   />
                 </label>
                 <label className="field-stack">
-                  <span className="mono-kicker">SCHEDULED TIME</span>
+                  <span className="field-label">Scheduled time</span>
                   <input
                     type="datetime-local"
                     value={schedVal}
                     onChange={(e) => setSchedVal(e.target.value)}
                   />
                 </label>
-                <p className="mono-meta" style={{ margin: 0, wordBreak: "break-all" }}>
+                <p className="mono-time" style={{ margin: 0, wordBreak: "break-all" }}>
                   {activeVideoFile}
                 </p>
                 <div className="modal-actions">
                   <button type="button" className="btn-outline" onClick={() => setEditing(null)}>
                     Cancel
                   </button>
-                  <button type="submit" className="btn-lime">
-                    Save Changes
+                  <button type="submit" className="btn-primary">
+                    Save changes
                   </button>
                 </div>
               </form>

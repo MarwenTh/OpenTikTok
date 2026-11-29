@@ -13,7 +13,7 @@ interface DiscoverSectionProps {
 
 const PRESETS = ["ishowspeed", "kaicenat", "mrbeast", "shxtsngigs", "caseoh", "theo von"];
 
-/** YouTube Data API Shorts discovery and direct clip download panel. */
+/** YouTube Shorts discovery and direct clip download panel. */
 export function DiscoverSection({
   verticalCrop,
   onStatus,
@@ -30,7 +30,7 @@ export function DiscoverSection({
   const runSearch = async (qStr: string) => {
     const clean = qStr.trim();
     if (!clean) return;
-    onStatus(`Searching YouTube Shorts for "${clean}"...`);
+    onStatus(`Searching Shorts for "${clean}"...`);
     try {
       const data = await apiJson<{ results: SearchResult[] }>(
         `/api/search?q=${encodeURIComponent(clean)}&category=${encodeURIComponent(category)}&max_duration=${maxDuration}&limit=12`
@@ -45,13 +45,13 @@ export function DiscoverSection({
   };
 
   const queueDownload = async (url: string) => {
-    onStatus("Queuing clip download...");
+    onStatus("Starting clip download...");
     try {
       await apiJson("/api/download", {
         method: "POST",
         body: JSON.stringify({ url, vertical: verticalCrop }),
       });
-      onStatus("Download started — check Local Vault or Activity Terminal.");
+      onStatus("Download started — check Vault or the console on Overview.");
       onRefresh();
     } catch (err) {
       onStatus((err as Error).message, true);
@@ -63,8 +63,8 @@ export function DiscoverSection({
       <div className="hud-panel">
         <div className="panel-head">
           <div>
-            <span className="mono-kicker">YOUTUBE DATA API V3 // SHORTS DISCOVERY</span>
-            <h3>Search Viral Clips</h3>
+            <h3>Search YouTube Shorts</h3>
+            <p className="panel-sub">Find high-view clips or paste a direct link to download.</p>
           </div>
         </div>
 
@@ -80,10 +80,10 @@ export function DiscoverSection({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search streamer, creator, or topic (e.g. ishowspeed, mrbeast)..."
+              placeholder="Search creator or topic (e.g. mrbeast, ishowspeed)..."
             />
             <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
-              <option value="all">All</option>
+              <option value="all">All categories</option>
               <option value="streamer">Streamers</option>
               <option value="podcast">Podcasts</option>
             </select>
@@ -92,11 +92,11 @@ export function DiscoverSection({
               onChange={(e) => setMaxDuration(Number(e.target.value))}
               aria-label="Max duration"
             >
-              <option value={60}>≤ 60s</option>
-              <option value={90}>≤ 90s</option>
-              <option value={120}>≤ 2m</option>
+              <option value={60}>Under 60s</option>
+              <option value={90}>Under 90s</option>
+              <option value={120}>Under 2m</option>
             </select>
-            <button type="submit" className="btn-lime">
+            <button type="submit" className="btn-primary">
               Search
             </button>
           </div>
@@ -117,19 +117,19 @@ export function DiscoverSection({
             ))}
           </div>
 
-          <div className="input-row" style={{ marginTop: "0.25rem" }}>
+          <div className="input-row">
             <input
               type="url"
               value={directUrl}
               onChange={(e) => setDirectUrl(e.target.value)}
-              placeholder="Or paste a direct YouTube Short / TikTok URL to download..."
+              placeholder="Or paste a YouTube Short / TikTok link..."
             />
             <button
               type="button"
               className="btn-outline"
               onClick={() => directUrl.trim() && queueDownload(directUrl.trim())}
             >
-              Download URL
+              Download link
             </button>
           </div>
         </form>
@@ -139,10 +139,9 @@ export function DiscoverSection({
         <div className="hud-panel">
           <div className="panel-head">
             <div>
-              <span className="mono-kicker">RESULTS // SORTED BY VIEWS</span>
-              <h3>Viral Shorts for &quot;{lastQuery}&quot;</h3>
+              <h3>Results for &quot;{lastQuery}&quot;</h3>
+              <p className="panel-sub">{results.length} clips sorted by views</p>
             </div>
-            <span className="mono-meta">{results.length} clips</span>
           </div>
           <div className="card-grid">
             {results.map((item) => (
@@ -153,13 +152,13 @@ export function DiscoverSection({
                 </div>
                 <div className="card-body">
                   <h3 className="card-title">{item.title}</h3>
-                  <p className="mono-meta">
-                    {item.channel} • {formatViews(item.view_count)}
+                  <p className="meta-text" style={{ margin: 0 }}>
+                    {item.channel} — {formatViews(item.view_count)}
                   </p>
                   <div className="card-actions">
                     <button
                       type="button"
-                      className="btn-lime btn-sm"
+                      className="btn-primary btn-sm"
                       onClick={() => queueDownload(item.url)}
                     >
                       Download

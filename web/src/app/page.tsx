@@ -21,17 +21,17 @@ import type {
   TikTokStatus,
 } from "@/lib/types";
 
-const SECTION_META: Record<SectionId, [string, string]> = {
-  overview: ["SECTION 01 // OPERATIONS", "Overview & Activity Stream"],
-  discover: ["SECTION 02 // DISCOVERY", "Discover Viral Shorts"],
-  queue: ["SECTION 03 // SCHEDULER", "Scheduled TikTok Queue"],
-  uploaded: ["SECTION 04 // ARCHIVE", "Uploaded to TikTok"],
-  vault: ["SECTION 05 // STORAGE", "Local MP4 Vault"],
-  schedule: ["SECTION 06 // CONFIG", "Posting Schedule & Windows"],
-  vod: ["SECTION 07 // ORIGINALITY", "VOD Heatmap & Viral Clipper"],
+const SECTION_TITLES: Record<SectionId, string> = {
+  overview: "Overview",
+  discover: "Discover Shorts",
+  queue: "Scheduled queue",
+  uploaded: "Published clips",
+  vault: "Local vault",
+  schedule: "Posting schedule",
+  vod: "VOD Clipper",
 };
 
-/** Main ClipsDigger Next.js studio shell wired to the Python backend via /api/* rewrites. */
+/** Main ClipsDigger Next.js workspace wired to the Python backend via /api/* rewrites. */
 export default function StudioPage() {
   const [activeSection, setActiveSection] = useState<SectionId>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -69,7 +69,7 @@ export default function StudioPage() {
       setJobs(jobsData.jobs || []);
       setTiktokStatus(ttData);
     } catch (err) {
-      setBanner(`Backend offline? Start python server.py (${(err as Error).message})`, true);
+      setBanner(`Cannot reach Python backend on :8080 — run python server.py (${(err as Error).message})`, true);
     }
   }, [setBanner]);
 
@@ -81,7 +81,7 @@ export default function StudioPage() {
         setPipelineStatus((prev) => (prev ? { ...prev, running: data.running! } : prev));
       }
     } catch {
-      // Quietly ignore transient poll errors while backend reloads.
+      // Ignore transient poll errors while backend restarts.
     }
   }, []);
 
@@ -106,7 +106,7 @@ export default function StudioPage() {
   const handleTogglePipeline = async () => {
     if (pipelineStatus?.running) {
       setActiveSection("overview");
-      setBanner("Stopping continuous pipeline...");
+      setBanner("Stopping pipeline...");
       try {
         await apiJson("/api/pipeline/stop", { method: "POST", body: JSON.stringify({}) });
         refreshLogs();
@@ -121,7 +121,7 @@ export default function StudioPage() {
   const handleStartPipeline = async (sources: string[] | null) => {
     setShowPipelineModal(false);
     setActiveSection("overview");
-    setBanner("Starting continuous pipeline...");
+    setBanner("Pipeline started.");
     try {
       await apiJson("/api/pipeline/run", {
         method: "POST",
@@ -136,7 +136,7 @@ export default function StudioPage() {
 
   const handleBrowserLogin = async () => {
     setActiveSection("overview");
-    setBanner("Opening Chrome for TikTok login...");
+    setBanner("Opening Chrome to sign in to TikTok...");
     try {
       await apiJson("/api/tiktok/browser-login", { method: "POST", body: JSON.stringify({}) });
     } catch (err) {
@@ -146,15 +146,13 @@ export default function StudioPage() {
 
   const handleTestUpload = async () => {
     setActiveSection("overview");
-    setBanner("Starting browser test upload...");
+    setBanner("Starting test post in Chrome...");
     try {
       await apiJson("/api/tiktok/test-upload", { method: "POST", body: JSON.stringify({}) });
     } catch (err) {
       setBanner((err as Error).message, true);
     }
   };
-
-  const [kicker, heading] = SECTION_META[activeSection];
 
   return (
     <div className="studio-shell">
@@ -188,22 +186,26 @@ export default function StudioPage() {
             >
               ☰
             </button>
-            <div>
-              <span className="mono-kicker">{kicker}</span>
-              <h2 className="topbar-title">{heading}</h2>
-            </div>
+            <h2 className="topbar-title">{SECTION_TITLES[activeSection]}</h2>
           </div>
           <div className="topbar-right">
             <span className="telemetry-pill">{clock}</span>
-            <button type="button" className="btn-outline btn-sm" onClick={() => { refreshAll(); refreshLogs(); }}>
-              Sync
+            <button
+              type="button"
+              className="btn-outline btn-sm"
+              onClick={() => {
+                refreshAll();
+                refreshLogs();
+              }}
+            >
+              Refresh
             </button>
             <button
               type="button"
-              className={pipelineStatus?.running ? "btn-outline" : "btn-lime"}
+              className={pipelineStatus?.running ? "btn-outline" : "btn-primary"}
               onClick={handleTogglePipeline}
             >
-              {pipelineStatus?.running ? "■ Stop Pipeline" : "▶ Start Pipeline"}
+              {pipelineStatus?.running ? "Stop pipeline" : "Start pipeline"}
             </button>
           </div>
         </header>

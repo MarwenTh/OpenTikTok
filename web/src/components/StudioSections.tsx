@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { apiJson, formatBytes } from "@/lib/api";
 import type { DownloadedClip, DownloadJob, PipelineStatus, QueueItem } from "@/lib/types";
 
-/** 01 Overview: KPIs, pipeline metadata, active jobs, and live terminal logs. */
+/** Overview: live counts, active sources, jobs, and scrollable console. */
 export function OverviewSection({
   status,
   clips,
@@ -26,19 +26,19 @@ export function OverviewSection({
     <>
       <div className="kpi-grid">
         <div className="kpi-card">
-          <span className="mono-kicker">SCHEDULED QUEUE</span>
+          <span className="kpi-label">Scheduled</span>
           <strong className="kpi-value">{status?.queue?.length ?? 0}</strong>
         </div>
         <div className="kpi-card">
-          <span className="mono-kicker">UPLOADED TO TIKTOK</span>
-          <strong className="kpi-value accent-lime">{status?.uploaded?.length ?? 0}</strong>
+          <span className="kpi-label">Published</span>
+          <strong className="kpi-value accent">{status?.uploaded?.length ?? 0}</strong>
         </div>
         <div className="kpi-card">
-          <span className="mono-kicker">DEDUPED HISTORY</span>
+          <span className="kpi-label">Tracked history</span>
           <strong className="kpi-value">{status?.history?.length ?? 0}</strong>
         </div>
         <div className="kpi-card">
-          <span className="mono-kicker">LOCAL VAULT</span>
+          <span className="kpi-label">Saved in vault</span>
           <strong className="kpi-value">{clips.length}</strong>
         </div>
       </div>
@@ -46,25 +46,20 @@ export function OverviewSection({
       <div className="hud-panel">
         <div className="panel-head">
           <div>
-            <span className="mono-kicker">ACTIVE CONFIG // LIVE RELOAD</span>
-            <h3>Pipeline Rules</h3>
+            <h3>Active pipeline</h3>
+            <p className="panel-sub">
+              Sources: {(cfg.sources || []).join(", ") || "None"} | Windows: {winLabel || "Default"}
+            </p>
           </div>
-          <span className="mono-meta">
-            {(status?.uploaded?.length ?? 0)} uploaded • {(status?.history?.length ?? 0)} deduped
-          </span>
         </div>
-        <p className="mono-meta" style={{ margin: 0 }}>
-          SOURCES: {(cfg.sources || []).join(" | ")} // WINDOWS: {winLabel}
-        </p>
         {jobs.length > 0 && (
-          <div className="queue-list" style={{ marginTop: "0.75rem", marginBottom: 0 }}>
+          <div className="queue-list">
             {jobs.slice(0, 5).map((j) => (
               <div key={j.id} className="job-item">
                 <span>
-                  <strong>{j.status.toUpperCase()}</strong> {j.vertical ? "(9:16)" : ""} —{" "}
-                  {j.filename || j.url}
+                  <strong>{j.status}</strong> {j.vertical ? "(9:16)" : ""} — {j.filename || j.url}
                 </span>
-                <span className="mono-meta">{j.error || j.id}</span>
+                <span className="mono-time">{j.error || j.id}</span>
               </div>
             ))}
           </div>
@@ -74,11 +69,11 @@ export function OverviewSection({
       <div className="hud-panel">
         <div className="panel-head">
           <div>
-            <span className="mono-kicker">REAL-TIME STREAM // ACTIVITY.LOG</span>
-            <h3>Activity Terminal</h3>
+            <h3>Live console</h3>
+            <p className="panel-sub">Downloads, ffmpeg renders, and upload status.</p>
           </div>
           <button type="button" className="btn-outline btn-sm" onClick={onClearLogs}>
-            Clear View
+            Clear view
           </button>
         </div>
         <pre className="live-log">{logs.length ? logs.join("\n") : "Waiting for activity..."}</pre>
@@ -87,35 +82,27 @@ export function OverviewSection({
   );
 }
 
-/** 04 Uploaded Archive: completed TikTok posts. */
+/** Published clips archive. */
 export function UploadedSection({ uploaded }: { uploaded: QueueItem[] }) {
   return (
     <div className="hud-panel">
       <div className="panel-head">
         <div>
-          <span className="mono-kicker">ARCHIVE // PUBLISHED TO TIKTOK</span>
-          <h3>Uploaded Archive</h3>
+          <h3>Published clips</h3>
+          <p className="panel-sub">{uploaded.length} posted to TikTok</p>
         </div>
-        <span className="mono-meta">{uploaded.length} posted</span>
       </div>
       {uploaded.length === 0 ? (
-        <p className="muted">No videos uploaded to TikTok yet.</p>
+        <p className="muted">No videos published yet.</p>
       ) : (
         <div className="archive-grid">
           {uploaded.slice(0, 24).map((u, idx) => (
             <article key={`${u.clip_id}-${idx}`} className="download-card">
-              <div>
-                <span className="mono-kicker accent-lime">POSTED // {u.posted_at || ""}</span>
-                <p style={{ margin: "0.35rem 0 0.25rem", fontWeight: 600 }}>
-                  {u.description || u.filename}
-                </p>
-                <p className="mono-meta" style={{ margin: 0 }}>
-                  {(u.hashtags || []).join(" ")}
-                </p>
-                <p className="mono-meta" style={{ margin: "0.35rem 0 0" }}>
-                  {u.filename}
-                </p>
-              </div>
+              <span className="mono-time">{u.posted_at || "Posted"}</span>
+              <p style={{ margin: 0, fontWeight: 600 }}>{u.description || u.filename}</p>
+              <p className="meta-text" style={{ margin: 0 }}>
+                {(u.hashtags || []).join(" ")}
+              </p>
             </article>
           ))}
         </div>
@@ -124,7 +111,7 @@ export function UploadedSection({ uploaded }: { uploaded: QueueItem[] }) {
   );
 }
 
-/** 05 Local Vault: downloaded MP4 files with inline preview and delete. */
+/** Local MP4 vault with inline playback and download/delete actions. */
 export function VaultSection({
   clips,
   onRefresh,
@@ -136,19 +123,18 @@ export function VaultSection({
     <div className="hud-panel">
       <div className="panel-head">
         <div>
-          <span className="mono-kicker">DISK STORAGE // DOWNLOADS/</span>
-          <h3>Local MP4 Vault</h3>
+          <h3>Local vault</h3>
+          <p className="panel-sub">{clips.length} video file(s) ready on disk</p>
         </div>
-        <span className="mono-meta">{clips.length} file(s)</span>
       </div>
       {clips.length === 0 ? (
-        <p className="muted">Vault is empty.</p>
+        <p className="muted">Your vault is empty. Cut a clip from VOD Clipper or Discover Shorts.</p>
       ) : (
         <div className="vault-grid">
           {clips.map((clip) => (
             <article key={clip.filename} className="download-card">
               <video controls preload="metadata" src={clip.url} />
-              <div className="mono-meta">
+              <div className="mono-time" style={{ wordBreak: "break-all" }}>
                 {clip.filename} ({formatBytes(clip.size_bytes)})
               </div>
               <div className="card-actions">
@@ -181,7 +167,7 @@ export function VaultSection({
   );
 }
 
-/** 06 Posting Schedule: live editor for schedule_config.json windows & sources. */
+/** Posting schedule & sources editor. */
 export function ScheduleSection({
   status,
   onRefresh,
@@ -235,7 +221,7 @@ export function ScheduleSection({
           post_windows,
         }),
       });
-      onStatus("Saved posting schedule & windows to schedule_config.json!");
+      onStatus("Saved schedule settings.");
       onRefresh();
     } catch (err) {
       onStatus((err as Error).message, true);
@@ -246,17 +232,17 @@ export function ScheduleSection({
     <div className="hud-panel">
       <div className="panel-head">
         <div>
-          <span className="mono-kicker">LIVE CONFIG // SCHEDULE_CONFIG.JSON</span>
-          <h3>Posting Schedule &amp; Streamers</h3>
+          <h3>Posting schedule</h3>
+          <p className="panel-sub">Changes apply immediately to the running pipeline.</p>
         </div>
       </div>
       <form className="control-form" onSubmit={handleSave}>
         <label className="field-stack">
-          <span className="mono-kicker">STREAMERS / CHANNELS (COMMA-SEPARATED)</span>
+          <span className="field-label">Creators and channels (comma-separated)</span>
           <input value={sourcesStr} onChange={(e) => setSourcesStr(e.target.value)} />
         </label>
         <label className="field-stack">
-          <span className="mono-kicker">CLIPS PER DAY TARGET</span>
+          <span className="field-label">Clips per day</span>
           <input
             type="number"
             min={1}
@@ -266,20 +252,20 @@ export function ScheduleSection({
           />
         </label>
         <label className="field-stack">
-          <span className="mono-kicker">DEFAULT PEAK WINDOWS (HH:MM-HH:MM)</span>
+          <span className="field-label">Default posting windows (HH:MM-HH:MM)</span>
           <input value={winDefault} onChange={(e) => setWinDefault(e.target.value)} />
         </label>
         <label className="field-stack">
-          <span className="mono-kicker">TUE–THU PEAK WINDOWS (OPTIONAL)</span>
+          <span className="field-label">Tue–Thu windows (optional)</span>
           <input value={winMidweek} onChange={(e) => setWinMidweek(e.target.value)} />
         </label>
         <label className="field-stack">
-          <span className="mono-kicker">SUNDAY PEAK WINDOWS (OPTIONAL)</span>
+          <span className="field-label">Sunday windows (optional)</span>
           <input value={winSun} onChange={(e) => setWinSun(e.target.value)} />
         </label>
         <div className="modal-actions">
-          <button type="submit" className="btn-lime">
-            Save Schedule Config
+          <button type="submit" className="btn-primary">
+            Save schedule
           </button>
         </div>
       </form>
@@ -287,7 +273,7 @@ export function ScheduleSection({
   );
 }
 
-/** Modal to choose streamers before launching the continuous pipeline. */
+/** Source selector modal shown before launching the continuous pipeline. */
 export function PipelineModal({
   sources,
   onClose,
@@ -315,8 +301,8 @@ export function PipelineModal({
       <div className="modal-card hud-panel">
         <div className="panel-head">
           <div>
-            <span className="mono-kicker">PIPELINE TARGETS // SELECT SOURCES</span>
-            <h3>Choose Streamers to Run</h3>
+            <h3>Choose creators to run</h3>
+            <p className="panel-sub">Pick specific channels or run everything in your schedule.</p>
           </div>
           <button type="button" className="btn-icon" aria-label="Close" onClick={onClose}>
             ✕
@@ -335,7 +321,7 @@ export function PipelineModal({
           ))}
         </div>
         <label className="field-stack" style={{ marginTop: "0.75rem" }}>
-          <span className="mono-meta">Add one-off streamer or YouTube channel URL (optional):</span>
+          <span className="field-label">One-off creator or YouTube channel URL (optional)</span>
           <input
             type="text"
             value={custom}
@@ -356,10 +342,10 @@ export function PipelineModal({
               if (list.length) onStart(list);
             }}
           >
-            Run Selected
+            Run selected
           </button>
-          <button type="button" className="btn-lime" onClick={() => onStart(null)}>
-            ▶ Run All Streamers
+          <button type="button" className="btn-primary" onClick={() => onStart(null)}>
+            Run all creators
           </button>
         </div>
       </div>

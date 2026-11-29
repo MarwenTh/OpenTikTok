@@ -24,7 +24,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!url.trim()) return;
-    onStatus("Analyzing VOD transcript & heatmap for viral moments...");
+    onStatus("Scanning video transcript and replay peaks...");
     try {
       const data = await apiJson<VodAnalysis>("/api/analyze", {
         method: "POST",
@@ -45,7 +45,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
   const triggerCut = async (moments: { start: number; end: number }[], hookOverride?: string) => {
     if (!analysis || !moments.length) return;
     onJumpToOverview();
-    onStatus(`VOD Clipper started for ${moments.length} moment(s) — watch Activity Terminal.`);
+    onStatus(`Cutting ${moments.length} clip(s) — follow progress in the console.`);
     try {
       await apiJson("/api/vod/cut", {
         method: "POST",
@@ -65,24 +65,16 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
     }
   };
 
-  const modeLabel =
-    analysis?.analysis_mode === "transcript+heatmap"
-      ? "VIRAL TRANSCRIPT + HEATMAP"
-      : analysis?.analysis_mode === "transcript"
-        ? "VIRAL TRANSCRIPT SCORING (HOOK + PACING + PAYOFF)"
-        : analysis?.has_heatmap
-          ? "MOST-REPLAYED HEATMAP"
-          : "INTERVAL FALLBACK";
-
   return (
     <>
       <div className="hud-panel">
         <div className="panel-head">
           <div>
-            <span className="mono-kicker">ORIGINALITY ENGINE // FULL STREAM OR PODCAST TO TIKTOK</span>
-            <h3>VOD Heatmap &amp; Viral Moment Clipper</h3>
+            <h3>Cut clips from a full video</h3>
+            <p className="panel-sub">
+              Paste a YouTube stream or podcast to find high-energy moments, track faces in 9:16, and burn captions.
+            </p>
           </div>
-          <span className="mono-meta">Auto 9:16 Face-Track • Word Captions • Anti-Flag Edits</span>
         </div>
 
         <form className="control-form" onSubmit={handleAnalyze}>
@@ -92,7 +84,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
               required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="Paste full YouTube stream VOD or podcast URL..."
+              placeholder="Paste a YouTube video or livestream URL..."
             />
             <select
               aria-label="Clip duration"
@@ -104,17 +96,17 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
               <option value={60}>60s clips</option>
             </select>
             <select
-              aria-label="Number of peaks"
+              aria-label="Number of moments"
               value={topK}
               onChange={(e) => setTopK(Number(e.target.value))}
             >
-              <option value={0}>All possible clips</option>
-              <option value={5}>Top 5 peaks</option>
-              <option value={10}>Top 10 peaks</option>
-              <option value={20}>Top 20 peaks</option>
+              <option value={0}>All moments</option>
+              <option value={5}>Top 5</option>
+              <option value={10}>Top 10</option>
+              <option value={20}>Top 20</option>
             </select>
-            <button type="submit" className="btn-lime">
-              Analyze VOD
+            <button type="submit" className="btn-primary">
+              Find moments
             </button>
           </div>
 
@@ -125,7 +117,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                 checked={burnCaptions}
                 onChange={(e) => setBurnCaptions(e.target.checked)}
               />
-              <span>BURN WORD-BY-WORD CAPTIONS</span>
+              <span>Burn word-by-word captions</span>
             </label>
             <label className="crop-switch">
               <input
@@ -133,7 +125,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                 checked={crop9x16}
                 onChange={(e) => setCrop9x16(e.target.checked)}
               />
-              <span>9:16 VERTICAL CROP</span>
+              <span>Face-tracked 9:16 crop</span>
             </label>
             <label className="crop-switch">
               <input
@@ -141,7 +133,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                 checked={scheduleAfter}
                 onChange={(e) => setScheduleAfter(e.target.checked)}
               />
-              <span>AUTO-SCHEDULE TO QUEUE</span>
+              <span>Add to posting queue</span>
             </label>
           </div>
 
@@ -150,7 +142,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
             maxLength={80}
             value={globalHook}
             onChange={(e) => setGlobalHook(e.target.value)}
-            placeholder="Optional global on-screen top hook (leave blank to use per-card hook)"
+            placeholder="Optional top hook for all clips (leave blank to edit per clip)"
           />
         </form>
       </div>
@@ -159,17 +151,17 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
         <div className="hud-panel">
           <div className="panel-head">
             <div>
-              <span className="mono-kicker">
-                {analysis.channel} • {modeLabel} ({analysis.duration_string})
-              </span>
               <h3>{analysis.title}</h3>
+              <p className="panel-sub">
+                {analysis.channel} ({analysis.duration_string}) — {(analysis.moments || []).length} moments found
+              </p>
             </div>
             <button
               type="button"
-              className="btn-lime btn-sm"
+              className="btn-primary btn-sm"
               onClick={() => triggerCut((analysis.moments || []).map((m) => ({ start: m.start, end: m.end })))}
             >
-              Cut &amp; Caption All Peaks
+              Cut all moments
             </button>
           </div>
 
@@ -185,16 +177,16 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                     </span>
                   </div>
                   <div className="card-body">
-                    <span className="mono-kicker accent-lime">
-                      RANK #{idx + 1} // {m.score}% VIRAL SCORE
-                    </span>
+                    <div className="cal-event-top">
+                      <span style={{ fontWeight: 600, fontSize: "0.86rem" }}>Moment #{idx + 1}</span>
+                      <span className="mono-time">{m.score}% match</span>
+                    </div>
                     <div className="heat-bar">
                       <div className="heat-bar-fill" style={{ width: `${Math.min(100, m.score)}%` }} />
                     </div>
-                    <span className="mono-meta">
-                      {(m.source || "peak").toUpperCase()}
-                      {(m.signals || []).length ? ` • ${(m.signals || []).join(" · ")}` : ""}
-                    </span>
+                    {(m.signals || []).length > 0 && (
+                      <span className="meta-text">{(m.signals || []).map((s) => s.toLowerCase()).join(", ")}</span>
+                    )}
                     <input
                       type="text"
                       maxLength={70}
@@ -202,9 +194,9 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                       onChange={(e) =>
                         setEdits((prev) => ({ ...prev, [idx]: { ...ed, hook: e.target.value } }))
                       }
-                      placeholder="Optional on-screen top hook (leave blank for none)"
+                      placeholder="Optional on-screen top hook"
                     />
-                    <div className="input-row" style={{ marginTop: "0.25rem" }}>
+                    <div className="input-row">
                       <input
                         type="number"
                         min={0}
@@ -213,9 +205,9 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                           setEdits((prev) => ({ ...prev, [idx]: { ...ed, start: Number(e.target.value) } }))
                         }
                         aria-label="Start seconds"
-                        style={{ width: 88 }}
+                        style={{ width: 84 }}
                       />
-                      <span className="mono-meta">to</span>
+                      <span className="meta-text">to</span>
                       <input
                         type="number"
                         min={1}
@@ -224,21 +216,21 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                           setEdits((prev) => ({ ...prev, [idx]: { ...ed, end: Number(e.target.value) } }))
                         }
                         aria-label="End seconds"
-                        style={{ width: 88 }}
+                        style={{ width: 84 }}
                       />
                     </div>
                     <div className="card-actions">
                       <button
                         type="button"
-                        className="btn-lime btn-sm"
+                        className="btn-primary btn-sm"
                         onClick={() => {
                           if (ed.end <= ed.start) {
-                            return onStatus("End seconds must be greater than start seconds.", true);
+                            return onStatus("End time must be after start time.", true);
                           }
                           triggerCut([{ start: ed.start, end: ed.end }], ed.hook.trim());
                         }}
                       >
-                        Cut &amp; Caption
+                        Cut clip
                       </button>
                     </div>
                   </div>

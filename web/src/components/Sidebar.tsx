@@ -15,17 +15,17 @@ interface SidebarProps {
   onToggleVertical: (v: boolean) => void;
 }
 
-const NAV_ITEMS: { id: SectionId; num: string; label: string; badgeKey?: keyof SidebarProps["badges"] }[] = [
-  { id: "overview", num: "01", label: "Overview & Logs" },
-  { id: "discover", num: "02", label: "Discover Shorts", badgeKey: "results" },
-  { id: "queue", num: "03", label: "Scheduled Queue", badgeKey: "queue" },
-  { id: "uploaded", num: "04", label: "Uploaded Archive", badgeKey: "uploaded" },
-  { id: "vault", num: "05", label: "Local Vault", badgeKey: "vault" },
-  { id: "schedule", num: "06", label: "Posting Schedule" },
-  { id: "vod", num: "07", label: "VOD Clipper" },
+const NAV_ITEMS: { id: SectionId; label: string; badgeKey?: keyof SidebarProps["badges"] }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "discover", label: "Discover", badgeKey: "results" },
+  { id: "queue", label: "Queue", badgeKey: "queue" },
+  { id: "uploaded", label: "Published", badgeKey: "uploaded" },
+  { id: "vault", label: "Vault", badgeKey: "vault" },
+  { id: "schedule", label: "Schedule" },
+  { id: "vod", label: "VOD Clipper" },
 ];
 
-/** Responsive left navigation rail with live badges and TikTok session controls. */
+/** Quiet left navigation rail with live counts and TikTok session controls. */
 export function Sidebar({
   activeSection,
   onSelectSection,
@@ -42,17 +42,14 @@ export function Sidebar({
     <>
       <aside className={`sidebar${mobileOpen ? " open" : ""}`}>
         <div className="brand-block">
-          <div className="brand-mark">
-            <span className="tally-dot" />
-            <span className="mono-kicker">STUDIO // V2</span>
-          </div>
           <h1 className="brand-title">
-            CLIPS<span>DIGGER</span>
+            <span className="tally-dot" />
+            ClipsDigger
           </h1>
-          <p className="brand-sub">Automated Shorts &amp; TikTok Ops</p>
+          <p className="brand-sub">Short-form cutting desk</p>
         </div>
 
-        <nav className="side-nav" aria-label="Studio Sections">
+        <nav className="side-nav" aria-label="Workspace sections">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
@@ -63,8 +60,7 @@ export function Sidebar({
                 onCloseMobile();
               }}
             >
-              <span className="nav-idx">{item.num}</span>
-              <span className="nav-label">{item.label}</span>
+              <span>{item.label}</span>
               {item.badgeKey && <span className="nav-badge">{badges[item.badgeKey]}</span>}
             </button>
           ))}
@@ -72,20 +68,20 @@ export function Sidebar({
 
         <div className="sidebar-footer">
           <div className="session-box">
-            <span className="mono-kicker">TIKTOK SESSION</span>
+            <span className="session-label">TikTok account</span>
             <p className={`session-status${tiktokStatus.browser_logged_in ? " ok" : ""}`}>
               {tiktokStatus.browser_logged_in
-                ? "Chrome Session Active ✓"
+                ? "Chrome connected"
                 : tiktokStatus.connected
-                  ? "API Token Active"
-                  : "Not Logged In"}
+                  ? "API connected"
+                  : "Sign in needed"}
             </p>
             <div className="session-actions">
               <button type="button" className="btn-outline btn-sm" onClick={onBrowserLogin}>
-                Browser Login
+                Sign in
               </button>
               <button type="button" className="btn-outline btn-sm" onClick={onTestUpload}>
-                Test Upload
+                Test post
               </button>
             </div>
           </div>
@@ -96,7 +92,7 @@ export function Sidebar({
               checked={verticalCrop}
               onChange={(e) => onToggleVertical(e.target.checked)}
             />
-            <span>FORCE 9:16 CROP</span>
+            <span>Auto-crop 9:16</span>
           </label>
         </div>
       </aside>
