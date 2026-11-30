@@ -707,6 +707,27 @@ textarea:focus {
   padding: 0.2rem 0;
 }
 
+.vod-preview-modal {
+  width: min(760px, 94vw);
+}
+
+.vod-embed-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.vod-embed-wrap iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
 .heat-bar {
   height: 5px;
   background: var(--canvas);

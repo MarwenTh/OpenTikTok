@@ -228,22 +228,63 @@ def compute_face_track_crop(video_path: Path) -> tuple[int, int, str] | None:
         if detector.empty():
             return None
 
-        step = max(1, int(round(fps)))  # Sample 1 frame per second
+        step = max(1, int(round(fps)))  # Sample 1 burst per second
+        burst_gap = max(2, int(round(fps * 0.12)))  # ~120ms between burst frames to measure lip motion
         segments: list[tuple[float, float, int]] = []
         last_x = (vw - crop_w) // 2
+        prev_cx = vw / 2.0
         detected_count = 0
 
         for frame_idx in range(0, max(1, total_frames), step):
             cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-            ok, frame = cap.read()
-            if not ok or frame is None:
+            ok0, f0 = cap.read()
+            if not ok0 or f0 is None:
                 break
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = detector.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(48, 48))
+            g0 = cv2.cvtColor(f0, cv2.COLOR_BGR2GRAY)
+            faces = detector.detectMultiScale(g0, scaleFactor=1.15, minNeighbors=5, minSize=(42, 42))
             if len(faces) > 0:
-                # Track the largest/most prominent face
-                fx, _fy, fw, _fh = max(faces, key=lambda b: b[2] * b[3])
+                chosen = faces[0]
+                if len(faces) > 1:
+                    # Read 2 quick follow-up frames to measure mouth/jaw motion and lock onto who is talking.
+                    burst = [g0]
+                    for offset in (burst_gap, burst_gap * 2):
+                        if frame_idx + offset < total_frames:
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx + offset)
+                            ok_b, fb = cap.read()
+                            if ok_b and fb is not None:
+                                burst.append(cv2.cvtColor(fb, cv2.COLOR_BGR2GRAY))
+
+                    max_area = max(int(b[2]) * int(b[3]) for b in faces) or 1
+                    global_diff = 0.0
+                    if len(burst) >= 2:
+                        global_diff = float(cv2.absdiff(burst[0], burst[-1]).mean())
+
+                    best_score = -1.0
+                    for box in faces:
+                        fx, fy, fw, fh = (int(v) for v in box)
+                        mx1 = max(0, fx + int(fw * 0.18))
+                        mx2 = min(vw, fx + int(fw * 0.82))
+                        my1 = max(0, fy + int(fh * 0.52))
+                        my2 = min(vh, fy + fh)
+                        mouth_motion = 0.0
+                        if len(burst) >= 2 and mx2 > mx1 and my2 > my1:
+                            diffs = [
+                                float(cv2.absdiff(burst[k][my1:my2, mx1:mx2], burst[k + 1][my1:my2, mx1:mx2]).mean())
+                                for k in range(len(burst) - 1)
+                            ]
+                            mouth_motion = max(0.0, (sum(diffs) / len(diffs)) - global_diff * 0.65)
+                        area_ratio = (fw * fh) / max_area
+                        cx_cand = fx + fw / 2.0
+                        sticky_bonus = 1.25 if abs(cx_cand - prev_cx) < crop_w * 0.35 else 1.0
+                        # Prioritize active lip/jaw movement over raw face size in group shots.
+                        score = (mouth_motion * 3.0 + area_ratio * 1.2) * sticky_bonus
+                        if score > best_score:
+                            best_score = score
+                            chosen = box
+
+                fx, _fy, fw, _fh = (int(v) for v in chosen)
                 cx = fx + fw / 2.0
+                prev_cx = cx
                 target_x = max(0, min(vw - crop_w, int(cx - crop_w / 2.0)))
                 # Smooth camera pan with hysteresis so face tracking glides instead of jittering.
                 delta = abs(target_x - last_x)
@@ -773,7 +814,8 @@ def rewrite_clip_metadata_with_gemini(
                 ai_tags.append(clean)
 
         final_hook = manual_hook.strip() or ai_hook or fallback[0]
-        final_caption = ai_caption or fallback[1]
+        # Use the catchier AI headline as the TikTok posting title as well.
+        final_caption = final_hook or ai_caption or fallback[1]
         final_tags = ai_tags if len(ai_tags) >= 3 else fallback[2]
         payoff = parsed.get("payoff_second_estimate")
         alts = parsed.get("alternatives") if isinstance(parsed.get("alternatives"), list) else []

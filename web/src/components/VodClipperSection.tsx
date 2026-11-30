@@ -24,6 +24,13 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
     moments: { start: number; end: number }[];
     hookOverride?: string;
   } | null>(null);
+  const [previewMoment, setPreviewMoment] = useState<{
+    idx: number;
+    start: number;
+    end: number;
+    hook: string;
+    label: string;
+  } | null>(null);
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,6 +242,21 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                     <div className="card-actions">
                       <button
                         type="button"
+                        className="btn-outline btn-sm"
+                        onClick={() =>
+                          setPreviewMoment({
+                            idx,
+                            start: ed.start,
+                            end: ed.end,
+                            hook: ed.hook,
+                            label: `${m.start_label || `${ed.start}s`} – ${m.end_label || `${ed.end}s`}`,
+                          })
+                        }
+                      >
+                        Preview
+                      </button>
+                      <button
+                        type="button"
                         className="btn-primary btn-sm"
                         onClick={() => {
                           if (ed.end <= ed.start) {
@@ -253,6 +275,64 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                 </article>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {previewMoment && analysis?.id && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewMoment(null);
+          }}
+        >
+          <div className="modal-card vod-preview-modal hud-panel">
+            <div className="panel-head">
+              <div>
+                <h3>
+                  Preview moment #{previewMoment.idx + 1} ({previewMoment.label})
+                </h3>
+                <p className="panel-sub">{analysis.title}</p>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close"
+                onClick={() => setPreviewMoment(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="vod-embed-wrap">
+              <iframe
+                key={`${analysis.id}-${previewMoment.start}-${previewMoment.end}`}
+                src={`https://www.youtube.com/embed/${encodeURIComponent(analysis.id)}?start=${Math.max(0, Math.floor(previewMoment.start))}&end=${Math.max(1, Math.ceil(previewMoment.end))}&autoplay=1&rel=0`}
+                title={`Preview moment ${previewMoment.idx + 1}`}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn-outline" onClick={() => setPreviewMoment(null)}>
+                Close
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  const pm = previewMoment;
+                  setPreviewMoment(null);
+                  setPendingCut({
+                    moments: [{ start: pm.start, end: pm.end }],
+                    hookOverride: pm.hook.trim(),
+                  });
+                }}
+              >
+                Cut this clip
+              </button>
+            </div>
           </div>
         </div>
       )}
