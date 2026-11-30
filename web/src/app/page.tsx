@@ -91,11 +91,16 @@ export default function StudioPage() {
       const data = await apiJson<{
         logs: string[];
         running?: boolean;
+        pipeline_mode?: "full" | "publish_only" | null;
         vod_feed?: VodFeedState;
       }>("/api/logs");
       setLogs(data.logs || []);
       if (typeof data.running === "boolean") {
-        setPipelineStatus((prev) => (prev ? { ...prev, running: data.running! } : prev));
+        setPipelineStatus((prev) =>
+          prev
+            ? { ...prev, running: data.running!, pipeline_mode: data.pipeline_mode ?? prev.pipeline_mode }
+            : prev
+        );
       }
       if (data.vod_feed) {
         setVodFeed(data.vod_feed);
@@ -150,6 +155,30 @@ export default function StudioPage() {
       return;
     }
     setShowPipelineModal(true);
+  };
+
+  const handleTogglePublishOnly = async () => {
+    if (pipelineStatus?.running) {
+      setBanner("Stopping publisher...");
+      try {
+        await apiJson("/api/pipeline/stop", { method: "POST", body: JSON.stringify({}) });
+        refreshLogs();
+      } catch (err) {
+        setBanner((err as Error).message, true);
+      }
+      return;
+    }
+    setBanner("Started queue publishing — posting queued clips at their scheduled times.");
+    try {
+      await apiJson("/api/pipeline/run", {
+        method: "POST",
+        body: JSON.stringify({ publish_only: true }),
+      });
+      refreshAll();
+      refreshLogs();
+    } catch (err) {
+      setBanner((err as Error).message, true);
+    }
   };
 
   const handleStartPipeline = async (sources: string[] | null) => {
@@ -272,6 +301,9 @@ export default function StudioPage() {
           {activeSection === "queue" && (
             <QueueSection
               queue={pipelineStatus?.queue || []}
+              isRunning={Boolean(pipelineStatus?.running)}
+              pipelineMode={pipelineStatus?.pipeline_mode}
+              onTogglePublishOnly={handleTogglePublishOnly}
               onRefresh={refreshAll}
               onStatus={setBanner}
               onJumpToOverview={() => setActiveSection("overview")}

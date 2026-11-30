@@ -48,6 +48,7 @@ DOWNLOADS_DIR = BASE_DIR / "downloads"
 JOB_MANAGER = JobManager(DOWNLOADS_DIR)
 PIPELINE_LOCK = threading.Lock()
 PIPELINE_RUNNING = False
+PIPELINE_MODE = "full"  # "full" | "publish_only"
 PIPELINE_STOP_EVENT = threading.Event()
 PIPELINE_WAKE_EVENT = threading.Event()
 
@@ -218,6 +219,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "running": PIPELINE_RUNNING,
+                    "pipeline_mode": PIPELINE_MODE if PIPELINE_RUNNING else None,
                     "config": load_schedule_config(DEFAULT_CONFIG_PATH),
                     "queue": scheduled,
                     "uploaded": uploaded,
@@ -229,7 +231,12 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/api/logs":
             self._send_json(
                 HTTPStatus.OK,
-                {"running": PIPELINE_RUNNING, "logs": get_logs(), "vod_feed": _snapshot_vod_feed()},
+                {
+                    "running": PIPELINE_RUNNING,
+                    "pipeline_mode": PIPELINE_MODE if PIPELINE_RUNNING else None,
+                    "logs": get_logs(),
+                    "vod_feed": _snapshot_vod_feed(),
+                },
             )
             return
 
@@ -367,7 +374,8 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/pipeline/run":
-            global PIPELINE_RUNNING
+            global PIPELINE_RUNNING, PIPELINE_MODE
+            publish_only = bool(body.get("publish_only", False))
             raw_sources = body.get("sources")
             selected_sources = (
                 [str(s).strip() for s in raw_sources if str(s).strip()]
@@ -376,25 +384,38 @@ class AppHandler(BaseHTTPRequestHandler):
             )
             with PIPELINE_LOCK:
                 if PIPELINE_RUNNING:
-                    self._send_json(HTTPStatus.CONFLICT, {"error": "Pipeline is already running."})
+                    self._send_json(HTTPStatus.CONFLICT, {"error": "Pipeline or publisher is already running."})
                     return
                 PIPELINE_RUNNING = True
+                PIPELINE_MODE = "publish_only" if publish_only else "full"
                 PIPELINE_STOP_EVENT.clear()
                 PIPELINE_WAKE_EVENT.clear()
 
             def _bg_loop() -> None:
-                global PIPELINE_RUNNING
-                target_label = ", ".join(selected_sources) if selected_sources else "ALL configured streamers"
-                log_event(f"Continuous pipeline STARTED for: {target_label} (live config every 30s).")
-                notify_async(f"▶️ OpenTikTok pipeline STARTED ({target_label}).")
+                global PIPELINE_RUNNING, PIPELINE_MODE
+                if publish_only:
+                    log_event("Queue publisher STARTED (publish-only mode: posts scheduled queue items when due, no new downloads).")
+                    _push_feed_event("info", "Queue publisher started", "Publishing queued clips at their scheduled times.")
+                    notify_async("▶️ OpenTikTok queue publisher STARTED (publish-only mode).")
+                else:
+                    target_label = ", ".join(selected_sources) if selected_sources else "ALL configured streamers"
+                    log_event(f"Continuous pipeline STARTED for: {target_label} (live config every 30s).")
+                    _push_feed_event("info", "Pipeline started", target_label)
+                    notify_async(f"▶️ OpenTikTok pipeline STARTED ({target_label}).")
                 try:
                     last_search_at = 0.0
                     search_cooldown_sec = 900  # 15m cooldown when no new clips found to protect YT API quota
                     while not PIPELINE_STOP_EVENT.is_set():
                         now_ts = time.time()
-                        do_search = (now_ts - last_search_at) >= search_cooldown_sec
+                        do_search = (not publish_only) and ((now_ts - last_search_at) >= search_cooldown_sec)
                         try:
                             res = run_once(sources_override=selected_sources, search_enabled=do_search)
+                            if res.get("posted", 0) > 0:
+                                _push_feed_event(
+                                    "success",
+                                    "Published scheduled clip",
+                                    f"Posted {res['posted']} due clip(s) to TikTok.",
+                                )
                             if do_search:
                                 last_search_at = time.time() if res.get("downloaded", 0) == 0 else 0.0
                         except Exception as exc:  # noqa: BLE001
@@ -413,11 +434,16 @@ class AppHandler(BaseHTTPRequestHandler):
                 finally:
                     with PIPELINE_LOCK:
                         PIPELINE_RUNNING = False
-                    log_event("Continuous pipeline STOPPED.")
-                    notify_async("⏹️ OpenTikTok continuous pipeline STOPPED.")
+                        PIPELINE_MODE = "full"
+                    log_event("Queue publisher STOPPED." if publish_only else "Continuous pipeline STOPPED.")
+                    _push_feed_event("info", "Publisher stopped" if publish_only else "Pipeline stopped")
+                    notify_async("⏹️ OpenTikTok stopped.")
 
             threading.Thread(target=_bg_loop, daemon=True).start()
-            self._send_json(HTTPStatus.ACCEPTED, {"running": True, "sources": selected_sources or "all"})
+            self._send_json(
+                HTTPStatus.ACCEPTED,
+                {"running": True, "pipeline_mode": PIPELINE_MODE, "sources": selected_sources or "all"},
+            )
             return
 
         if path == "/api/pipeline/stop":

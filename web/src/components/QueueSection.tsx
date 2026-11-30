@@ -6,6 +6,9 @@ import type { QueueItem } from "@/lib/types";
 
 interface QueueSectionProps {
   queue: QueueItem[];
+  isRunning: boolean;
+  pipelineMode?: "full" | "publish_only" | null;
+  onTogglePublishOnly: () => void;
   onRefresh: () => void;
   onStatus: (msg: string, isError?: boolean) => void;
   onJumpToOverview: () => void;
@@ -14,6 +17,9 @@ interface QueueSectionProps {
 /** Calendar and list views for upcoming TikTok posts with a 9:16 preview and edit modal. */
 export function QueueSection({
   queue,
+  isRunning,
+  pipelineMode,
+  onTogglePublishOnly,
   onRefresh,
   onStatus,
   onJumpToOverview,
@@ -119,6 +125,18 @@ export function QueueSection({
           <p className="panel-sub">Click any clip to preview the video and edit its caption or time.</p>
         </div>
         <div className="card-actions" style={{ marginTop: 0 }}>
+          <button
+            type="button"
+            className={isRunning ? "btn-outline btn-sm" : "btn-primary btn-sm"}
+            onClick={onTogglePublishOnly}
+            title="Publish only queued clips at their scheduled times (no new downloads)"
+          >
+            {isRunning
+              ? pipelineMode === "publish_only"
+                ? "Stop publishing"
+                : "Stop pipeline"
+              : "Start publishing"}
+          </button>
           <select
             aria-label="Filter by creator"
             value={streamerFilter}

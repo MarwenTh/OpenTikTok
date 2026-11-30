@@ -43,6 +43,7 @@ export interface ScheduleConfig {
 
 export interface PipelineStatus {
   running: boolean;
+  pipeline_mode?: "full" | "publish_only" | null;
   config: ScheduleConfig;
   queue: QueueItem[];
   uploaded: QueueItem[];
