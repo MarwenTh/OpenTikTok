@@ -51,6 +51,45 @@ PIPELINE_RUNNING = False
 PIPELINE_STOP_EVENT = threading.Event()
 PIPELINE_WAKE_EVENT = threading.Event()
 
+VOD_FEED_LOCK = threading.Lock()
+VOD_EVENT_SEQ = 0
+VOD_FEED: dict[str, Any] = {
+    "active": None,
+    "queued_count": 0,
+    "completed_count": 0,
+    "total_count": 0,
+    "events": [],
+}
+
+
+def _push_feed_event(kind: str, title: str, detail: str = "") -> None:
+    """Append a structured studio notification event for the Next.js sileo toast feed."""
+    global VOD_EVENT_SEQ
+    with VOD_FEED_LOCK:
+        VOD_EVENT_SEQ += 1
+        VOD_FEED["events"].append(
+            {
+                "id": VOD_EVENT_SEQ,
+                "kind": kind,
+                "title": title,
+                "detail": detail,
+                "ts": dt.datetime.now().strftime("%H:%M:%S"),
+            }
+        )
+        if len(VOD_FEED["events"]) > 30:
+            VOD_FEED["events"] = VOD_FEED["events"][-30:]
+
+
+def _snapshot_vod_feed() -> dict[str, Any]:
+    with VOD_FEED_LOCK:
+        return {
+            "active": dict(VOD_FEED["active"]) if VOD_FEED["active"] else None,
+            "queued_count": VOD_FEED["queued_count"],
+            "completed_count": VOD_FEED["completed_count"],
+            "total_count": VOD_FEED["total_count"],
+            "events": list(VOD_FEED["events"]),
+        }
+
 
 class AppHandler(BaseHTTPRequestHandler):
     """Handles static asset serving and REST API endpoints."""
@@ -188,7 +227,10 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/logs":
-            self._send_json(HTTPStatus.OK, {"running": PIPELINE_RUNNING, "logs": get_logs()})
+            self._send_json(
+                HTTPStatus.OK,
+                {"running": PIPELINE_RUNNING, "logs": get_logs(), "vod_feed": _snapshot_vod_feed()},
+            )
             return
 
         if path == "/api/tiktok/status":
@@ -242,24 +284,67 @@ class AppHandler(BaseHTTPRequestHandler):
             schedule_after = bool(body.get("schedule_after", True))
 
             def _cut_worker() -> None:
-                for idx, m in enumerate(moments, start=1):
-                    try:
-                        log_event(f"VOD Clipper job {idx}/{len(moments)}: cutting {m['start']}s-{m['end']}s...")
-                        cut_vod_moment(
-                            url=url,
-                            start_sec=float(m["start"]),
-                            end_sec=float(m["end"]),
-                            downloads_dir=DOWNLOADS_DIR,
-                            title=title,
-                            channel=channel,
-                            burn_captions=burn_captions,
-                            crop_9x16=crop_9x16,
-                            hook_text=hook_text,
-                            burn_headline=burn_headline,
-                            schedule_after=schedule_after,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        log_event(f"VOD Clipper failed on moment {idx}: {exc}")
+                total = len(moments)
+                with VOD_FEED_LOCK:
+                    VOD_FEED["total_count"] += total
+                    VOD_FEED["queued_count"] += total
+                _push_feed_event("info", f"Queued {total} VOD clip(s)", title or url)
+                try:
+                    for idx, m in enumerate(moments, start=1):
+                        start_s, end_s = float(m["start"]), float(m["end"])
+                        with VOD_FEED_LOCK:
+                            VOD_FEED["queued_count"] = max(0, VOD_FEED["queued_count"] - 1)
+                            VOD_FEED["active"] = {
+                                "title": title or "VOD Clip",
+                                "channel": channel,
+                                "index": idx,
+                                "total": total,
+                                "start": int(start_s),
+                                "end": int(end_s),
+                                "stage": "starting",
+                                "percent": 5,
+                                "detail": f"Preparing {int(start_s)}s–{int(end_s)}s...",
+                            }
+
+                        def _on_progress(stage: str, pct: int, detail: str) -> None:
+                            with VOD_FEED_LOCK:
+                                if VOD_FEED["active"]:
+                                    VOD_FEED["active"]["stage"] = stage
+                                    VOD_FEED["active"]["percent"] = pct
+                                    VOD_FEED["active"]["detail"] = detail
+
+                        try:
+                            log_event(f"VOD Clipper job {idx}/{total}: cutting {m['start']}s-{m['end']}s...")
+                            res = cut_vod_moment(
+                                url=url,
+                                start_sec=start_s,
+                                end_sec=end_s,
+                                downloads_dir=DOWNLOADS_DIR,
+                                title=title,
+                                channel=channel,
+                                burn_captions=burn_captions,
+                                crop_9x16=crop_9x16,
+                                hook_text=hook_text,
+                                burn_headline=burn_headline,
+                                schedule_after=schedule_after,
+                                progress_cb=_on_progress,
+                            )
+                            with VOD_FEED_LOCK:
+                                VOD_FEED["completed_count"] += 1
+                            _push_feed_event(
+                                "success",
+                                "Clip generated",
+                                str(res.get("description") or res.get("filename") or ""),
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            log_event(f"VOD Clipper failed on moment {idx}: {exc}")
+                            _push_feed_event("error", f"Clip {idx}/{total} failed", str(exc)[:120])
+                finally:
+                    with VOD_FEED_LOCK:
+                        VOD_FEED["active"] = None
+                        if VOD_FEED["queued_count"] == 0:
+                            VOD_FEED["total_count"] = 0
+                            VOD_FEED["completed_count"] = 0
 
             threading.Thread(target=_cut_worker, daemon=True).start()
             self._send_json(HTTPStatus.ACCEPTED, {"started": True, "count": len(moments)})
@@ -567,9 +652,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     save_post_queue(POST_QUEUE_PATH, fresh_queue)
                     clip_path.unlink(missing_ok=True)
                     log_event(f"Deleted local MP4 '{filename}' after immediate upload.")
+                    _push_feed_event("success", "Published to TikTok", desc or filename)
                     notify_async(f"🚀 Posted to TikTok (Upload Now)!\n{caption[:300]}\nFile: {filename}")
                 except Exception as exc:  # noqa: BLE001
                     log_event(f"Immediate upload error for {clip_id}: {exc}")
+                    _push_feed_event("error", "TikTok publish failed", str(exc)[:120])
                     notify_async(f"⚠️ Upload Now failed for {clip_id}: {exc}")
 
             threading.Thread(target=_upload_now, daemon=True).start()

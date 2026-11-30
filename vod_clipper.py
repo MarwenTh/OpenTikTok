@@ -11,7 +11,7 @@ import tempfile
 import textwrap
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from auto_pipeline import DEFAULT_CONFIG_PATH, POST_QUEUE_PATH, load_schedule_config
 from clip_service import (
@@ -862,11 +862,19 @@ def cut_vod_moment(
     schedule_after: bool = True,
     config_path: Path = DEFAULT_CONFIG_PATH,
     queue_path: Path = POST_QUEUE_PATH,
+    progress_cb: Callable[[str, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Cut a heatmap moment from a full VOD/stream, burn captions, and optionally schedule it."""
     valid_url = validate_clip_url(url)
     if end_sec <= start_sec or start_sec < 0:
         raise ValueError("end_sec must be greater than start_sec (>= 0).")
+
+    def _report(stage: str, pct: int, detail: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(stage, pct, detail)
+            except Exception:  # noqa: BLE001
+                pass
 
     downloads_dir.mkdir(parents=True, exist_ok=True)
     vid = extract_video_id(valid_url)
@@ -878,6 +886,7 @@ def cut_vod_moment(
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         raw_template = str(tmp_dir / f"{clip_tag}.%(ext)s")
+        _report("downloading", 15, f"Downloading {int(start_sec)}s–{int(end_sec)}s...")
         log_event(f"VOD Clipper: downloading {int(start_sec)}s-{int(end_sec)}s from {valid_url}...")
         dl_cmd = build_download_command(valid_url, raw_template, start_sec=start_sec, end_sec=end_sec)
         if run_logged_subprocess(dl_cmd, timeout=900) != 0:
@@ -891,6 +900,7 @@ def cut_vod_moment(
         ass_path: Path | None = None
         words: list[tuple[str, float, float]] = []
         if burn_captions:
+            _report("captions", 45, "Extracting word-level captions...")
             log_event("VOD Clipper: extracting word-level captions from YouTube...")
             json3 = fetch_vod_subtitles_json3(valid_url, tmp_dir)
             if json3:
@@ -902,6 +912,7 @@ def cut_vod_moment(
                     else "VOD Clipper: no spoken words found in this segment."
                 )
 
+        _report("ai_title", 60, "Writing AI headline & hashtags...")
         auto_hook, desc, hashtags = rewrite_clip_metadata_with_gemini(
             words,
             vod_title=title or safe_title.replace("_", " "),
@@ -914,7 +925,9 @@ def cut_vod_moment(
             f"title -> {desc} {' '.join(hashtags)}"
         )
 
+        _report("face_tracking", 72, "Tracking active speaker...")
         face_crop = compute_face_track_crop(raw_mp4) if crop_9x16 else None
+        _report("rendering", 85, f"Rendering 9:16 clip '{final_name}'...")
         log_event(f"VOD Clipper: rendering face-tracked 9:16 clip '{final_name}'...")
         ff_cmd = build_vod_clip_command(
             raw_mp4,
@@ -927,6 +940,7 @@ def cut_vod_moment(
         )
         if run_logged_subprocess(ff_cmd, timeout=300) != 0 or not final_path.is_file():
             raise RuntimeError("ffmpeg failed to render the VOD clip.")
+        _report("done", 100, desc or final_name)
 
     record_downloaded_video(
         downloads_dir / "downloaded_history.json",

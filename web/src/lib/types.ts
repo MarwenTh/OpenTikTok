@@ -86,5 +86,34 @@ export interface VodAnalysis {
 
 export interface TikTokStatus {
   connected: boolean;
-  browser_logged_in: boolean;
+  browser_logged_in?: boolean;
+  browser_connected?: boolean;
+}
+
+export interface VodFeedActive {
+  title: string;
+  channel?: string;
+  index: number;
+  total: number;
+  start: number;
+  end: number;
+  stage: string;
+  percent: number;
+  detail: string;
+}
+
+export interface VodFeedEvent {
+  id: number;
+  kind: "success" | "info" | "error";
+  title: string;
+  detail?: string;
+  ts: string;
+}
+
+export interface VodFeedState {
+  active: VodFeedActive | null;
+  queued_count: number;
+  completed_count: number;
+  total_count: number;
+  events: VodFeedEvent[];
 }

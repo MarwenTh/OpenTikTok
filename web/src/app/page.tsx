@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Toaster } from "sileo";
+import { ActiveFeed } from "@/components/ActiveFeed";
 import { DiscoverSection } from "@/components/DiscoverSection";
 import { QueueSection } from "@/components/QueueSection";
 import { Sidebar } from "@/components/Sidebar";
@@ -13,12 +15,14 @@ import {
 } from "@/components/StudioSections";
 import { VodClipperSection } from "@/components/VodClipperSection";
 import { apiJson } from "@/lib/api";
+import { notifyToast } from "@/lib/notify";
 import type {
   DownloadedClip,
   DownloadJob,
   PipelineStatus,
   SectionId,
   TikTokStatus,
+  VodFeedState,
 } from "@/lib/types";
 
 const SECTION_TITLES: Record<SectionId, string> = {
@@ -45,6 +49,8 @@ export default function StudioPage() {
   const [clips, setClips] = useState<DownloadedClip[]>([]);
   const [jobs, setJobs] = useState<DownloadJob[]>([]);
   const [logs, setLogs] = useState<string[]>([]);
+  const [vodFeed, setVodFeed] = useState<VodFeedState | null>(null);
+  const lastEventIdRef = useRef<number | null>(null);
   const [tiktokStatus, setTiktokStatus] = useState<TikTokStatus>({
     connected: false,
     browser_logged_in: false,
@@ -54,6 +60,9 @@ export default function StudioPage() {
   const setBanner = useCallback((msg: string, isError = false) => {
     setStatusMsg(msg);
     setStatusErr(isError);
+    if (msg) {
+      notifyToast(isError ? "error" : "info", msg);
+    }
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -67,23 +76,48 @@ export default function StudioPage() {
       setPipelineStatus(pipeData);
       setClips(dlData.clips || []);
       setJobs(jobsData.jobs || []);
-      setTiktokStatus(ttData);
+      setTiktokStatus({
+        connected: ttData.connected,
+        browser_logged_in: Boolean(ttData.browser_logged_in || ttData.browser_connected),
+      });
     } catch (err) {
-      setBanner(`Cannot reach Python backend on :8080 — run python server.py (${(err as Error).message})`, true);
+      setStatusMsg(`Cannot reach Python backend on :8080 — run python server.py (${(err as Error).message})`);
+      setStatusErr(true);
     }
-  }, [setBanner]);
+  }, []);
 
   const refreshLogs = useCallback(async () => {
     try {
-      const data = await apiJson<{ logs: string[]; running?: boolean }>("/api/logs");
+      const data = await apiJson<{
+        logs: string[];
+        running?: boolean;
+        vod_feed?: VodFeedState;
+      }>("/api/logs");
       setLogs(data.logs || []);
       if (typeof data.running === "boolean") {
         setPipelineStatus((prev) => (prev ? { ...prev, running: data.running! } : prev));
       }
+      if (data.vod_feed) {
+        setVodFeed(data.vod_feed);
+        const events = data.vod_feed.events || [];
+        if (lastEventIdRef.current === null) {
+          // Baseline on first load so historical events do not replay as new toasts.
+          lastEventIdRef.current = events.length ? events[events.length - 1].id : 0;
+        } else {
+          const fresh = events.filter((ev) => ev.id > (lastEventIdRef.current ?? 0));
+          if (fresh.length) {
+            lastEventIdRef.current = fresh[fresh.length - 1].id;
+            fresh.forEach((ev) => notifyToast(ev.kind, ev.title, ev.detail));
+            if (fresh.some((ev) => ev.kind === "success")) {
+              refreshAll();
+            }
+          }
+        }
+      }
     } catch {
       // Ignore transient poll errors while backend restarts.
     }
-  }, []);
+  }, [refreshAll]);
 
   useEffect(() => {
     const tick = () => setClock(new Date().toTimeString().slice(0, 8));
@@ -211,6 +245,7 @@ export default function StudioPage() {
         </header>
 
         <main className="stage">
+          <ActiveFeed feed={vodFeed} />
           {statusMsg && (
             <p className={`status-banner${statusErr ? " error" : ""}`}>{statusMsg}</p>
           )}
@@ -275,6 +310,8 @@ export default function StudioPage() {
           onStart={handleStartPipeline}
         />
       )}
+
+      <Toaster position="bottom-right" theme="dark" />
     </div>
   );
 }

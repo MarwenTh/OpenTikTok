@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import "sileo/styles.css";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
