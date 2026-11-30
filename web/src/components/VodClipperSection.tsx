@@ -21,9 +21,11 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
   const [analysis, setAnalysis] = useState<VodAnalysis | null>(null);
   const [edits, setEdits] = useState<Record<number, { start: number; end: number; hook: string }>>({});
   const [pendingCut, setPendingCut] = useState<{
-    moments: { start: number; end: number }[];
+    moments: { start: number; end: number; score?: number }[];
     hookOverride?: string;
+    isBatch?: boolean;
   } | null>(null);
+  const [minScore, setMinScore] = useState(0);
   const [previewMoment, setPreviewMoment] = useState<{
     idx: number;
     start: number;
@@ -53,9 +55,16 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
     }
   };
 
+  const activePendingMoments = pendingCut
+    ? pendingCut.isBatch
+      ? pendingCut.moments.filter((m) => (m.score ?? 100) >= minScore)
+      : pendingCut.moments
+    : [];
+
   const executeCut = async (burnHeadline: boolean) => {
-    if (!analysis || !pendingCut || !pendingCut.moments.length) return;
-    const { moments, hookOverride } = pendingCut;
+    if (!analysis || !pendingCut || !activePendingMoments.length) return;
+    const { hookOverride } = pendingCut;
+    const moments = activePendingMoments.map(({ start, end }) => ({ start, end }));
     setPendingCut(null);
     onJumpToOverview();
     onStatus(
@@ -175,11 +184,17 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
             <button
               type="button"
               className="btn-primary btn-sm"
-              onClick={() =>
+              onClick={() => {
+                setMinScore(0);
                 setPendingCut({
-                  moments: (analysis.moments || []).map((m) => ({ start: m.start, end: m.end })),
-                })
-              }
+                  moments: (analysis.moments || []).map((m) => ({
+                    start: m.start,
+                    end: m.end,
+                    score: m.score,
+                  })),
+                  isBatch: true,
+                });
+              }}
             >
               Cut all moments
             </button>
@@ -349,10 +364,11 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
           <div className="modal-card hud-panel">
             <div className="panel-head">
               <div>
-                <h3>Add headline on the video?</h3>
+                <h3>{pendingCut.isBatch ? "Cut batch options" : "Add headline on the video?"}</h3>
                 <p className="panel-sub">
-                  Cutting {pendingCut.moments.length} clip(s). Gemini AI will write a catchy TikTok posting title and
-                  hashtags either way.
+                  Cutting {activePendingMoments.length}
+                  {pendingCut.isBatch ? ` of ${pendingCut.moments.length}` : ""} clip(s). Gemini AI will write a
+                  catchy TikTok title and hashtags either way.
                 </p>
               </div>
               <button
@@ -364,23 +380,63 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                 ✕
               </button>
             </div>
+            {pendingCut.isBatch && (
+              <div className="field-stack" style={{ marginBottom: "0.9rem" }}>
+                <div className="cal-event-top">
+                  <span className="field-label">Minimum match percentage</span>
+                  <span className="mono-time">{minScore === 0 ? "All moments" : `≥ ${minScore}%`}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={99}
+                  step={5}
+                  value={minScore}
+                  onChange={(e) => setMinScore(Number(e.target.value))}
+                  aria-label="Minimum match percentage"
+                />
+                <div className="chips">
+                  {[0, 70, 80, 90].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      className="chip"
+                      style={minScore === pct ? { borderColor: "var(--accent)", color: "var(--ink)" } : undefined}
+                      onClick={() => setMinScore(pct)}
+                    >
+                      {pct === 0 ? "All (0%+)" : `${pct}%+`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {pendingCut.hookOverride ? (
               <p className="meta-text" style={{ margin: "0 0 0.5rem" }}>
                 Custom headline: <strong>&quot;{pendingCut.hookOverride}&quot;</strong>
               </p>
             ) : (
               <p className="meta-text" style={{ margin: "0 0 0.5rem" }}>
-                If enabled, Gemini AI will generate a 4–8 word curiosity headline and burn it onto the top of the video.
+                Choose whether to burn Gemini&apos;s 4–8 word headline on top of the video or keep captions only.
               </p>
             )}
             <div className="modal-actions">
               <button type="button" className="btn-outline" onClick={() => setPendingCut(null)}>
                 Cancel
               </button>
-              <button type="button" className="btn-outline" onClick={() => executeCut(false)}>
+              <button
+                type="button"
+                className="btn-outline"
+                disabled={activePendingMoments.length === 0}
+                onClick={() => executeCut(false)}
+              >
                 No, captions only
               </button>
-              <button type="button" className="btn-primary" onClick={() => executeCut(true)}>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={activePendingMoments.length === 0}
+                onClick={() => executeCut(true)}
+              >
                 Yes, add headline
               </button>
             </div>
