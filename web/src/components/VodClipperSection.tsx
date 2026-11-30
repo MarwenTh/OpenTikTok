@@ -116,9 +116,9 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
               value={clipSeconds}
               onChange={(e) => setClipSeconds(Number(e.target.value))}
             >
-              <option value={30}>30s clips</option>
-              <option value={45}>45s clips</option>
-              <option value={60}>60s clips</option>
+              <option value={30}>~30s clips</option>
+              <option value={45}>~45s clips</option>
+              <option value={60}>~60s clips</option>
             </select>
             <select
               aria-label="Number of moments"

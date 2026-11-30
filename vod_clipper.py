@@ -496,11 +496,30 @@ def rank_viral_moments_from_transcript(
         win_start = sentences[idx][1]
         if win_start + 15 > total_dur:
             break
-        # Extend to the sentence boundary closest to target_dur (never cutting mid-sentence).
+        # Fill up to target_dur, then allow up to +12s grace to finish a hot payoff/story without cutting mid-heat.
         end_idx = idx
-        while end_idx + 1 < len(sentences) and (sentences[end_idx + 1][2] - win_start) <= target_dur + 6:
+        while end_idx + 1 < len(sentences) and (sentences[end_idx + 1][2] - win_start) <= target_dur:
             end_idx += 1
-        win_end = min(total_dur, sentences[end_idx][2] + 0.35)
+        max_grace_end = win_start + target_dur + 12.0
+        while end_idx + 1 < len(sentences):
+            nxt_text, nxt_start, nxt_end, _ = sentences[end_idx + 1]
+            if nxt_end > max_grace_end:
+                break
+            gap = nxt_start - sentences[end_idx][2]
+            still_hot = (
+                gap < 0.9
+                or "!" in nxt_text
+                or "?" in nxt_text
+                or bool(_PUNCHY_WORDS_RE.search(nxt_text))
+                or _heatmap_score(nxt_start, nxt_end) >= 0.65
+            )
+            if not still_hot:
+                break
+            end_idx += 1
+            # Stop right after a clear payoff/reaction once we're past target_dur.
+            if (nxt_end - win_start) >= target_dur + 4.0 and ("!" in nxt_text or "?" in nxt_text):
+                break
+        win_end = min(total_dur, sentences[end_idx][2] + 0.6)
         span = win_end - win_start
         if span < max(15.0, target_dur * 0.5):
             continue

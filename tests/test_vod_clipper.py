@@ -141,6 +141,22 @@ class TestVodClipper(unittest.TestCase):
             self.assertIn("STRONG HOOK", top["signals"])
             self.assertIn("police", top["hook"].lower())
 
+    def test_rank_viral_moments_extends_grace_window_for_hot_payoff(self) -> None:
+        events = [
+            {"tStartMs": 0, "dDurationMs": 5000, "segs": [{"utf8": "WAIT! Did the police just stop our $500,000 car?!"}]},
+            {"tStartMs": 5500, "dDurationMs": 12000, "segs": [{"utf8": "He walked right up to the window while the engine was still roaring."}]},
+            {"tStartMs": 18000, "dDurationMs": 11500, "segs": [{"utf8": "Everyone inside froze because we thought we were getting arrested."}]},
+            # Payoff lands at 30s-36s (within +12s grace of 30s target)
+            {"tStartMs": 30000, "dDurationMs": 6000, "segs": [{"utf8": "NO WAY the officer actually asked for a selfie!"}]},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            j3 = Path(tmp) / "grace.json3"
+            j3.write_text(json.dumps({"events": events}), encoding="utf-8")
+            moments = rank_viral_moments_from_transcript(j3, duration=45.0, clip_seconds=30, top_k=1)
+            self.assertEqual(len(moments), 1)
+            # Should extend past 30s to include the 36s payoff instead of chopping it off.
+            self.assertGreaterEqual(moments[0]["end"], 36)
+
     @patch("vod_clipper.load_dotenv_value", return_value="fake-gemini-key")
     @patch("vod_clipper.subprocess.run")
     def test_rewrite_clip_metadata_with_gemini(self, mock_run: MagicMock, _mock_key: MagicMock) -> None:

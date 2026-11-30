@@ -620,6 +620,13 @@ def extract_viral_moments(
             end = min(duration, start + clip_seconds) if duration > 0 else start + clip_seconds
             if duration > 0 and (end - start) < clip_seconds:
                 start = max(0.0, end - clip_seconds)
+            # Extend up to +10s if the heatmap is still peaking right after end.
+            max_tail = min(duration, end + 10.0) if duration > 0 else end + 10.0
+            for pt in heatmap:
+                ps = float(pt.get("start_time") or 0)
+                pe = float(pt.get("end_time") or 0)
+                if ps <= end + 1.0 and pe > end and float(pt.get("value") or 0) >= 0.65:
+                    end = min(max_tail, pe)
 
             overlaps = any(not (end <= s["start"] or start >= s["end"]) for s in selected)
             if overlaps:
