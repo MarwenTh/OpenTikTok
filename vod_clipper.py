@@ -307,19 +307,21 @@ def build_vod_clip_command(
 
     if escaped_hook:
         font_opt = ""
-        for font_candidate in ("C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"):
+        for font_candidate in ("C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"):
             if Path(font_candidate).is_file():
                 font_opt = f"fontfile='{font_candidate.replace(':', r'\:')}':"
                 break
-        # Persistent 1-2 line TikTok-native bold white hook (thick black outline + shadow, no gray box).
-        wrapped = textwrap.wrap(escaped_hook, width=28)[:2]
-        start_y = 190 if len(wrapped) == 1 else 165
+        # Full-width dark translucent top band over full-screen 9:16 video with clean 2-line white hook.
+        wrapped = textwrap.wrap(escaped_hook, width=36)[:2]
+        band_h = 115 if len(wrapped) == 1 else 168
+        band_y = 120
+        vf_parts.append(f"drawbox=x=0:y={band_y}:w=1080:h={band_h}:color=black@0.58:t=fill")
+        start_y = band_y + (36 if len(wrapped) == 1 else 28)
         for line_idx, hook_line in enumerate(wrapped):
-            y_pos = start_y + line_idx * 68
+            y_pos = start_y + line_idx * 58
             vf_parts.append(
-                f"drawtext={font_opt}expansion=none:text='{hook_line}':fontcolor=white:fontsize=50:"
-                f"borderw=6:bordercolor=black:shadowx=2:shadowy=4:shadowcolor=black@0.75:"
-                f"x=(w-text_w)/2:y={y_pos}"
+                f"drawtext={font_opt}expansion=none:text='{hook_line}':fontcolor=white:fontsize=44:"
+                f"shadowx=1:shadowy=2:shadowcolor=black@0.8:x=56:y={y_pos}"
             )
 
     eff_dur = max(3.0, round(float(duration_sec or 45.0) / 1.03, 2))
@@ -647,11 +649,16 @@ def rewrite_clip_metadata_with_gemini(
         return fallback
 
     prompt = (
-        "You are a viral TikTok short-form editor. Given the video title, creator, and exact clip transcript below, "
-        "return ONLY a JSON object with keys: hook, caption, hashtags.\n"
-        "- hook: a 6-11 word curiosity-gap on-screen headline to burn on top of the video so viewers watch to the end. "
-        "Max 56 characters, plain ASCII only (no emojis, no quotes, no hashtags), complete punchy thought.\n"
-        "- caption: engaging TikTok post caption (max 110 chars, no hashtags).\n"
+        "You are an elite viral TikTok clipper who gets millions of views with curiosity-gap storytelling hooks.\n"
+        "Given the video title, creator, and exact clip transcript below, return ONLY a JSON object with keys: hook, caption, hashtags.\n"
+        "STYLE EXAMPLES OF GREAT HOOKS (match this exact punchy, casual TikTok energy — NEVER sound like a boring summary or instructions!):\n"
+        "- Bro survived driving a lambo across countries... just for a bike to do this?!\n"
+        "- They risked $100K on a 2-week flight deadline... wait till you see what happened\n"
+        "- No way he actually told them to do THIS with a Lamborghini...\n"
+        "RULES:\n"
+        "- hook: 8-14 word curiosity-gap on-screen headline (45-68 characters, fits cleanly on 2 lines). "
+        "Tease the twist/stakes WITHOUT spoiling the ending so viewers stay to watch. Plain ASCII only (no emojis, no quotes, no hashtags).\n"
+        "- caption: equally catchy, scroll-stopping TikTok post title (max 105 chars, no hashtags) that triggers comments/curiosity.\n"
         "- hashtags: JSON array of 5-6 lowercase #hashtags (creator + clip topic + #fyp #viral).\n"
         f"Creator: {channel or 'Unknown'}\n"
         f"Video title: {vod_title or 'Untitled'}\n"
@@ -659,7 +666,7 @@ def rewrite_clip_metadata_with_gemini(
     )
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
+        "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json"},
     }
     try:
         proc = subprocess.run(
@@ -705,7 +712,7 @@ def rewrite_clip_metadata_with_gemini(
 
         parsed = json.loads(text)
         ai_hook = re.sub(r"[\"'`]+", "", str(parsed.get("hook") or "")).strip()
-        ai_hook = re.sub(r"[^\x20-\x7E]", "", ai_hook).strip()[:62]
+        ai_hook = re.sub(r"[^\x20-\x7E]", "", ai_hook).strip()[:72]
         ai_caption = str(parsed.get("caption") or "").strip()[:140]
         raw_tags = parsed.get("hashtags") if isinstance(parsed.get("hashtags"), list) else []
         ai_tags: list[str] = []
