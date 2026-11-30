@@ -129,6 +129,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
               <option value={5}>Top 5</option>
               <option value={10}>Top 10</option>
               <option value={20}>Top 20</option>
+              <option value={40}>Top 40</option>
             </select>
             <button type="submit" className="btn-primary">
               Find moments
