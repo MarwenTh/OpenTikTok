@@ -192,7 +192,7 @@ class TestVodClipper(unittest.TestCase):
         self.assertIn("crop=607:1080:x='between(t,0.0,20.0)*420'", fc)
         self.assertIn("scale=1080:1920", fc)
         self.assertIn("drawbox=x=0:y=120:w=1080", fc)
-        self.assertIn("x=56:y=", fc)
+        self.assertIn("x=(w-text_w)/2:y=", fc)
         self.assertIn("ass='", fc)
         self.assertIn("drawtext=", fc)
         self.assertIn("color=c=0xccff00@0.9:s=1080x8", fc)

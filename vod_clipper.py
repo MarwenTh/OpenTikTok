@@ -321,7 +321,7 @@ def build_vod_clip_command(
             y_pos = start_y + line_idx * 58
             vf_parts.append(
                 f"drawtext={font_opt}expansion=none:text='{hook_line}':fontcolor=white:fontsize=44:"
-                f"shadowx=1:shadowy=2:shadowcolor=black@0.8:x=56:y={y_pos}"
+                f"shadowx=1:shadowy=2:shadowcolor=black@0.8:x=(w-text_w)/2:y={y_pos}"
             )
 
     eff_dur = max(3.0, round(float(duration_sec or 45.0) / 1.03, 2))
