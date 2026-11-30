@@ -631,6 +631,63 @@ def generate_clip_metadata_from_transcript(
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 GEMINI_ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 
+GEMINI_HOOK_SYSTEM_PROMPT = """You are a short-form video editor who writes hooks for TikTok clips of streamers and YouTubers. You will receive the timestamped subtitles of one clip. Write an on-screen headline and a title for it.
+
+GOAL
+The headline must make a stranger stop scrolling and watch to the end. It does this by creating curiosity about something the clip actually delivers.
+
+HEADLINE RULES
+- Maximum 8 words, ideally 4 to 6. It is shown on screen in large text.
+- Open a curiosity gap: hint at the outcome without giving away the payoff. Never reveal the punchline.
+- Use one of these angles, whichever fits the clip best:
+  1. Stakes or tension: "He bet everything on one spin"
+  2. Surprise: "Nobody expected chat to do this"
+  3. Question: "Why did he stop mid-game?"
+  4. Reaction setup: "Watch his face at the end"
+  5. Specific number or detail: "$10,000 gone in 8 seconds"
+- Use concrete, specific words (names, amounts, actions). Avoid vague words like "crazy", "insane" and "unbelievable" unless nothing else fits.
+- Present tense, active voice, plain language. No hashtags in the headline. Plain ASCII only (no emojis, since ffmpeg drawtext strips emojis).
+- It must be 100% truthful to the subtitles. Never promise something the clip doesn't show.
+
+TITLE RULES (the TikTok post caption)
+- 60 to 90 characters. Add context the headline leaves out (who, what game or event) and end with a question or a line that invites comments.
+- Include the creator's name only if it appears in the subtitles.
+- Then add 3 to 5 relevant hashtags in the hashtags array, mixing broad ones (#fyp) with specific ones (the streamer or game).
+
+PROCESS
+1. Find the single most surprising or emotional moment in the subtitles and when it happens.
+2. Write 5 headline candidates using different angles.
+3. Pick the one that creates the strongest curiosity while staying truthful.
+
+OUTPUT
+Return only valid JSON, no extra text:
+{
+  "headline": "...",
+  "title": "...",
+  "hashtags": ["#...", "#..."],
+  "payoff_second_estimate": 0,
+  "alternatives": ["...", "..."]
+}"""
+
+
+def _format_timestamped_subtitles(words: list[tuple[str, float, float]]) -> str:
+    """Format timed words into compact [ss.s] subtitle lines so the LLM can locate the payoff."""
+    if not words:
+        return ""
+    lines: list[str] = []
+    buf: list[str] = []
+    line_start = words[0][1]
+    for tok, w_start, _ in words:
+        if buf and (w_start - line_start >= 2.5 or len(buf) >= 10):
+            lines.append(f"[{line_start:04.1f}s] {' '.join(buf)}")
+            buf = [tok]
+            line_start = w_start
+        else:
+            buf.append(tok)
+    if buf:
+        lines.append(f"[{line_start:04.1f}s] {' '.join(buf)}")
+    return "\n".join(lines)[:2400]
+
 
 def rewrite_clip_metadata_with_gemini(
     words: list[tuple[str, float, float]],
@@ -639,34 +696,24 @@ def rewrite_clip_metadata_with_gemini(
     manual_hook: str = "",
     base_dir: Path = BASE_DIR,
 ) -> tuple[str, str, list[str]]:
-    """Use Gemini (via curl.exe -4) to write a punchy on-screen hook, TikTok caption, and hashtags."""
+    """Use Gemini (via curl.exe -4) with timestamped subtitles to write headline, title, and hashtags."""
     fallback = generate_clip_metadata_from_transcript(words, vod_title=vod_title, channel=channel, manual_hook=manual_hook)
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() or load_dotenv_value(
         base_dir / ".env", ("GEMINI_API_KEY", "GOOGLE_AI_API_KEY")
     )
-    transcript = re.sub(r"\s+", " ", " ".join(w[0] for w in words)).strip()
-    if not api_key or not transcript:
+    timed_subs = _format_timestamped_subtitles(words)
+    if not api_key or not timed_subs:
         return fallback
 
-    prompt = (
-        "You are an elite viral TikTok clipper who gets millions of views with curiosity-gap storytelling hooks.\n"
-        "Given the video title, creator, and exact clip transcript below, return ONLY a JSON object with keys: hook, caption, hashtags.\n"
-        "STYLE EXAMPLES OF GREAT HOOKS (match this exact punchy, casual TikTok energy — NEVER sound like a boring summary or instructions!):\n"
-        "- Bro survived driving a lambo across countries... just for a bike to do this?!\n"
-        "- They risked $100K on a 2-week flight deadline... wait till you see what happened\n"
-        "- No way he actually told them to do THIS with a Lamborghini...\n"
-        "RULES:\n"
-        "- hook: 8-14 word curiosity-gap on-screen headline (45-68 characters, fits cleanly on 2 lines). "
-        "Tease the twist/stakes WITHOUT spoiling the ending so viewers stay to watch. Plain ASCII only (no emojis, no quotes, no hashtags).\n"
-        "- caption: equally catchy, scroll-stopping TikTok post title (max 105 chars, no hashtags) that triggers comments/curiosity.\n"
-        "- hashtags: JSON array of 5-6 lowercase #hashtags (creator + clip topic + #fyp #viral).\n"
-        f"Creator: {channel or 'Unknown'}\n"
-        f"Video title: {vod_title or 'Untitled'}\n"
-        f"Clip transcript: {transcript[:1200]}"
+    user_msg = (
+        f"Source video title: {vod_title or 'Untitled'}\n"
+        f"Channel: {channel or 'Unknown'}\n\n"
+        f"Timestamped subtitles:\n{timed_subs}"
     )
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json"},
+        "systemInstruction": {"parts": [{"text": GEMINI_HOOK_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": user_msg}]}],
+        "generationConfig": {"temperature": 0.8, "responseMimeType": "application/json"},
     }
     try:
         proc = subprocess.run(
@@ -711,9 +758,9 @@ def rewrite_clip_metadata_with_gemini(
             return fallback
 
         parsed = json.loads(text)
-        ai_hook = re.sub(r"[\"'`]+", "", str(parsed.get("hook") or "")).strip()
+        ai_hook = re.sub(r"[\"'`]+", "", str(parsed.get("headline") or parsed.get("hook") or "")).strip()
         ai_hook = re.sub(r"[^\x20-\x7E]", "", ai_hook).strip()[:72]
-        ai_caption = str(parsed.get("caption") or "").strip()[:140]
+        ai_caption = str(parsed.get("title") or parsed.get("caption") or "").strip()[:140]
         raw_tags = parsed.get("hashtags") if isinstance(parsed.get("hashtags"), list) else []
         ai_tags: list[str] = []
         for t in raw_tags:
@@ -722,13 +769,18 @@ def rewrite_clip_metadata_with_gemini(
                 continue
             if not clean.startswith("#"):
                 clean = f"#{clean}"
-            if clean not in ai_tags and len(ai_tags) < 6:
+            if clean not in ai_tags and len(ai_tags) < 5:
                 ai_tags.append(clean)
 
         final_hook = manual_hook.strip() or ai_hook or fallback[0]
         final_caption = ai_caption or fallback[1]
         final_tags = ai_tags if len(ai_tags) >= 3 else fallback[2]
-        log_event(f"Gemini AI hook -> {final_hook!r} | caption -> {final_caption!r}")
+        payoff = parsed.get("payoff_second_estimate")
+        alts = parsed.get("alternatives") if isinstance(parsed.get("alternatives"), list) else []
+        log_event(
+            f"Gemini AI headline={final_hook!r} (payoff~{payoff}s) | title={final_caption!r}"
+            + (f" | alts={alts[:2]}" if alts else "")
+        )
         return final_hook, final_caption, final_tags
     except Exception as exc:  # noqa: BLE001
         log_event(f"Gemini rewrite fallback ({exc}); using local metadata.")
@@ -745,6 +797,7 @@ def cut_vod_moment(
     burn_captions: bool = True,
     crop_9x16: bool = True,
     hook_text: str = "",
+    burn_headline: bool = True,
     schedule_after: bool = True,
     config_path: Path = DEFAULT_CONFIG_PATH,
     queue_path: Path = POST_QUEUE_PATH,
@@ -794,7 +847,11 @@ def cut_vod_moment(
             channel=channel,
             manual_hook=hook_text,
         )
-        log_event(f"VOD Clipper: headline={auto_hook!r} | caption -> {desc} {' '.join(hashtags)}")
+        on_screen_headline = auto_hook if burn_headline else ""
+        log_event(
+            f"VOD Clipper: burn_headline={burn_headline} headline={on_screen_headline!r} | "
+            f"title -> {desc} {' '.join(hashtags)}"
+        )
 
         face_crop = compute_face_track_crop(raw_mp4) if crop_9x16 else None
         log_event(f"VOD Clipper: rendering face-tracked 9:16 clip '{final_name}'...")
@@ -803,7 +860,7 @@ def cut_vod_moment(
             final_path,
             ass_path=ass_path,
             crop_9x16=crop_9x16,
-            hook_text=auto_hook,
+            hook_text=on_screen_headline,
             duration_sec=end_sec - start_sec,
             face_crop=face_crop,
         )

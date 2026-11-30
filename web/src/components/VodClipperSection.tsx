@@ -20,6 +20,10 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
   const [globalHook, setGlobalHook] = useState("");
   const [analysis, setAnalysis] = useState<VodAnalysis | null>(null);
   const [edits, setEdits] = useState<Record<number, { start: number; end: number; hook: string }>>({});
+  const [pendingCut, setPendingCut] = useState<{
+    moments: { start: number; end: number }[];
+    hookOverride?: string;
+  } | null>(null);
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,7 +37,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
       setAnalysis(data);
       const nextEdits: Record<number, { start: number; end: number; hook: string }> = {};
       (data.moments || []).forEach((m, idx) => {
-        nextEdits[idx] = { start: Math.floor(m.start), end: Math.ceil(m.end), hook: m.hook || "" };
+        nextEdits[idx] = { start: Math.floor(m.start), end: Math.ceil(m.end), hook: "" };
       });
       setEdits(nextEdits);
       onStatus("");
@@ -42,10 +46,14 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
     }
   };
 
-  const triggerCut = async (moments: { start: number; end: number }[], hookOverride?: string) => {
-    if (!analysis || !moments.length) return;
+  const executeCut = async (burnHeadline: boolean) => {
+    if (!analysis || !pendingCut || !pendingCut.moments.length) return;
+    const { moments, hookOverride } = pendingCut;
+    setPendingCut(null);
     onJumpToOverview();
-    onStatus(`Cutting ${moments.length} clip(s) — follow progress in the console.`);
+    onStatus(
+      `Cutting ${moments.length} clip(s) (${burnHeadline ? "with on-screen headline" : "captions only"}) — follow progress in the console.`
+    );
     try {
       await apiJson("/api/vod/cut", {
         method: "POST",
@@ -56,6 +64,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
           moments,
           burn_captions: burnCaptions,
           crop_9x16: crop9x16,
+          burn_headline: burnHeadline,
           schedule_after: scheduleAfter,
           hook_text: hookOverride !== undefined ? hookOverride : globalHook.trim(),
         }),
@@ -159,7 +168,11 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
             <button
               type="button"
               className="btn-primary btn-sm"
-              onClick={() => triggerCut((analysis.moments || []).map((m) => ({ start: m.start, end: m.end })))}
+              onClick={() =>
+                setPendingCut({
+                  moments: (analysis.moments || []).map((m) => ({ start: m.start, end: m.end })),
+                })
+              }
             >
               Cut all moments
             </button>
@@ -194,7 +207,7 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                       onChange={(e) =>
                         setEdits((prev) => ({ ...prev, [idx]: { ...ed, hook: e.target.value } }))
                       }
-                      placeholder="Optional on-screen top hook"
+                      placeholder="Leave blank for Gemini AI headline (or type custom)"
                     />
                     <div className="input-row">
                       <input
@@ -227,7 +240,10 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                           if (ed.end <= ed.start) {
                             return onStatus("End time must be after start time.", true);
                           }
-                          triggerCut([{ start: ed.start, end: ed.end }], ed.hook.trim());
+                          setPendingCut({
+                            moments: [{ start: ed.start, end: ed.end }],
+                            hookOverride: ed.hook.trim(),
+                          });
                         }}
                       >
                         Cut clip
@@ -237,6 +253,57 @@ export function VodClipperSection({ onStatus, onJumpToOverview }: VodClipperSect
                 </article>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {pendingCut && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingCut(null);
+          }}
+        >
+          <div className="modal-card hud-panel">
+            <div className="panel-head">
+              <div>
+                <h3>Add headline on the video?</h3>
+                <p className="panel-sub">
+                  Cutting {pendingCut.moments.length} clip(s). Gemini AI will write a catchy TikTok posting title and
+                  hashtags either way.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close"
+                onClick={() => setPendingCut(null)}
+              >
+                ✕
+              </button>
+            </div>
+            {pendingCut.hookOverride ? (
+              <p className="meta-text" style={{ margin: "0 0 0.5rem" }}>
+                Custom headline: <strong>&quot;{pendingCut.hookOverride}&quot;</strong>
+              </p>
+            ) : (
+              <p className="meta-text" style={{ margin: "0 0 0.5rem" }}>
+                If enabled, Gemini AI will generate a 4–8 word curiosity headline and burn it onto the top of the video.
+              </p>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn-outline" onClick={() => setPendingCut(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn-outline" onClick={() => executeCut(false)}>
+                No, captions only
+              </button>
+              <button type="button" className="btn-primary" onClick={() => executeCut(true)}>
+                Yes, add headline
+              </button>
+            </div>
           </div>
         </div>
       )}

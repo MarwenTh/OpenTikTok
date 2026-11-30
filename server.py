@@ -238,6 +238,7 @@ class AppHandler(BaseHTTPRequestHandler):
             burn_captions = bool(body.get("burn_captions", True))
             crop_9x16 = bool(body.get("crop_9x16", True))
             hook_text = str(body.get("hook_text") or "")
+            burn_headline = bool(body.get("burn_headline", True))
             schedule_after = bool(body.get("schedule_after", True))
 
             def _cut_worker() -> None:
@@ -254,6 +255,7 @@ class AppHandler(BaseHTTPRequestHandler):
                             burn_captions=burn_captions,
                             crop_9x16=crop_9x16,
                             hook_text=hook_text,
+                            burn_headline=burn_headline,
                             schedule_after=schedule_after,
                         )
                     except Exception as exc:  # noqa: BLE001

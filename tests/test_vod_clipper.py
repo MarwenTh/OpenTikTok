@@ -155,9 +155,11 @@ class TestVodClipper(unittest.TestCase):
                                     {
                                         "text": json.dumps(
                                             {
-                                                "hook": "Bro drove a Lambo across the world for THIS?!",
-                                                "caption": "No way the police showed up right then",
+                                                "headline": "Why did police stop their Lambo?",
+                                                "title": "Driving a Lambo across the world until police pull them over. Would you panic?",
                                                 "hashtags": ["mrbeast", "#lamborghini", "#fyp", "#viral"],
+                                                "payoff_second_estimate": 14,
+                                                "alternatives": ["Police stopped their Lambo mid-challenge"],
                                             }
                                         )
                                     }
@@ -172,8 +174,8 @@ class TestVodClipper(unittest.TestCase):
         hook, cap, tags = rewrite_clip_metadata_with_gemini(
             words, vod_title="Drive Around Earth In Lamborghini", channel="MrBeast"
         )
-        self.assertEqual(hook, "Bro drove a Lambo across the world for THIS?!")
-        self.assertEqual(cap, "No way the police showed up right then")
+        self.assertEqual(hook, "Why did police stop their Lambo?")
+        self.assertIn("Would you panic?", cap)
         self.assertIn("#mrbeast", tags)
         self.assertIn("#lamborghini", tags)
 
