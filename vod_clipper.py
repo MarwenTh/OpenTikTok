@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from typing import Any
 
 from auto_pipeline import DEFAULT_CONFIG_PATH, POST_QUEUE_PATH, load_schedule_config
 from clip_service import (
+    BASE_DIR,
     SAFE_FILENAME_RE,
     _escape_drawtext,
     build_download_command,
@@ -27,6 +29,7 @@ from notifier import notify_async
 from tiktok_poster import (
     _detect_creator_tags,
     extract_description_and_hashtags,
+    load_dotenv_value,
     load_post_queue,
     pick_random_post_time,
     save_post_queue,
@@ -623,6 +626,108 @@ def generate_clip_metadata_from_transcript(
     return clean_hook, description, hashtags
 
 
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+GEMINI_ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+
+
+def rewrite_clip_metadata_with_gemini(
+    words: list[tuple[str, float, float]],
+    vod_title: str = "",
+    channel: str = "",
+    manual_hook: str = "",
+    base_dir: Path = BASE_DIR,
+) -> tuple[str, str, list[str]]:
+    """Use Gemini (via curl.exe -4) to write a punchy on-screen hook, TikTok caption, and hashtags."""
+    fallback = generate_clip_metadata_from_transcript(words, vod_title=vod_title, channel=channel, manual_hook=manual_hook)
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or load_dotenv_value(
+        base_dir / ".env", ("GEMINI_API_KEY", "GOOGLE_AI_API_KEY")
+    )
+    transcript = re.sub(r"\s+", " ", " ".join(w[0] for w in words)).strip()
+    if not api_key or not transcript:
+        return fallback
+
+    prompt = (
+        "You are a viral TikTok short-form editor. Given the video title, creator, and exact clip transcript below, "
+        "return ONLY a JSON object with keys: hook, caption, hashtags.\n"
+        "- hook: a 6-11 word curiosity-gap on-screen headline to burn on top of the video so viewers watch to the end. "
+        "Max 56 characters, plain ASCII only (no emojis, no quotes, no hashtags), complete punchy thought.\n"
+        "- caption: engaging TikTok post caption (max 110 chars, no hashtags).\n"
+        "- hashtags: JSON array of 5-6 lowercase #hashtags (creator + clip topic + #fyp #viral).\n"
+        f"Creator: {channel or 'Unknown'}\n"
+        f"Video title: {vod_title or 'Untitled'}\n"
+        f"Clip transcript: {transcript[:1200]}"
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
+    }
+    try:
+        proc = subprocess.run(
+            [
+                "curl.exe",
+                "-4",
+                "-sS",
+                "--max-time",
+                "18",
+                "-X",
+                "POST",
+                GEMINI_ENDPOINT,
+                "-H",
+                "Content-Type: application/json",
+                "-H",
+                f"x-goog-api-key: {api_key}",
+                "-d",
+                json.dumps(payload),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=22,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            log_event(f"Gemini rewrite skipped (curl exit {proc.returncode}); using local metadata.")
+            return fallback
+
+        raw = json.loads(proc.stdout)
+        text = (
+            raw.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        if not text:
+            err_msg = (raw.get("error") or {}).get("message") or "empty response"
+            log_event(f"Gemini rewrite skipped ({err_msg[:120]}); using local metadata.")
+            return fallback
+
+        parsed = json.loads(text)
+        ai_hook = re.sub(r"[\"'`]+", "", str(parsed.get("hook") or "")).strip()
+        ai_hook = re.sub(r"[^\x20-\x7E]", "", ai_hook).strip()[:62]
+        ai_caption = str(parsed.get("caption") or "").strip()[:140]
+        raw_tags = parsed.get("hashtags") if isinstance(parsed.get("hashtags"), list) else []
+        ai_tags: list[str] = []
+        for t in raw_tags:
+            clean = re.sub(r"[^A-Za-z0-9_#]", "", str(t).strip()).lower()
+            if not clean:
+                continue
+            if not clean.startswith("#"):
+                clean = f"#{clean}"
+            if clean not in ai_tags and len(ai_tags) < 6:
+                ai_tags.append(clean)
+
+        final_hook = manual_hook.strip() or ai_hook or fallback[0]
+        final_caption = ai_caption or fallback[1]
+        final_tags = ai_tags if len(ai_tags) >= 3 else fallback[2]
+        log_event(f"Gemini AI hook -> {final_hook!r} | caption -> {final_caption!r}")
+        return final_hook, final_caption, final_tags
+    except Exception as exc:  # noqa: BLE001
+        log_event(f"Gemini rewrite fallback ({exc}); using local metadata.")
+        return fallback
+
+
 def cut_vod_moment(
     url: str,
     start_sec: float,
@@ -676,13 +781,13 @@ def cut_vod_moment(
                     else "VOD Clipper: no spoken words found in this segment."
                 )
 
-        auto_hook, desc, hashtags = generate_clip_metadata_from_transcript(
+        auto_hook, desc, hashtags = rewrite_clip_metadata_with_gemini(
             words,
             vod_title=title or safe_title.replace("_", " "),
             channel=channel,
             manual_hook=hook_text,
         )
-        log_event(f"VOD Clipper: auto-title -> {desc} {' '.join(hashtags)}")
+        log_event(f"VOD Clipper: headline={auto_hook!r} | caption -> {desc} {' '.join(hashtags)}")
 
         face_crop = compute_face_track_crop(raw_mp4) if crop_9x16 else None
         log_event(f"VOD Clipper: rendering face-tracked 9:16 clip '{final_name}'...")

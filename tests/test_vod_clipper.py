@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from vod_clipper import (
     build_vod_clip_command,
@@ -11,6 +12,7 @@ from vod_clipper import (
     extract_word_timings_from_json3,
     generate_clip_metadata_from_transcript,
     rank_viral_moments_from_transcript,
+    rewrite_clip_metadata_with_gemini,
 )
 
 
@@ -138,6 +140,42 @@ class TestVodClipper(unittest.TestCase):
             self.assertGreaterEqual(top["start"], 38)
             self.assertIn("STRONG HOOK", top["signals"])
             self.assertIn("police", top["hook"].lower())
+
+    @patch("vod_clipper.load_dotenv_value", return_value="fake-gemini-key")
+    @patch("vod_clipper.subprocess.run")
+    def test_rewrite_clip_metadata_with_gemini(self, mock_run: MagicMock, _mock_key: MagicMock) -> None:
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "hook": "Bro drove a Lambo across the world for THIS?!",
+                                                "caption": "No way the police showed up right then",
+                                                "hashtags": ["mrbeast", "#lamborghini", "#fyp", "#viral"],
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ),
+        )
+        words = [("The", 0.0, 0.2), ("police", 0.2, 0.5), ("stopped", 0.5, 0.9), ("us!", 0.9, 1.2)]
+        hook, cap, tags = rewrite_clip_metadata_with_gemini(
+            words, vod_title="Drive Around Earth In Lamborghini", channel="MrBeast"
+        )
+        self.assertEqual(hook, "Bro drove a Lambo across the world for THIS?!")
+        self.assertEqual(cap, "No way the police showed up right then")
+        self.assertIn("#mrbeast", tags)
+        self.assertIn("#lamborghini", tags)
 
     def test_build_vod_clip_command_face_track_captions_and_edits(self) -> None:
         cmd = build_vod_clip_command(
